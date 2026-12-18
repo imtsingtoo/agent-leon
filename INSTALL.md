@@ -36,10 +36,11 @@ Summarize for the user in five lines or fewer: number of notes, folders, likely 
 
 ```bash
 tar -czf "$VAULT/../$(basename "$VAULT")-backup-$(date +%F).tar.gz" -C "$VAULT" .
-cp -R "$LEON/_brain" "$VAULT/"
-rm -rf "$VAULT/_brain/metrics"
+rsync -a --exclude metrics "$LEON/_brain" "$VAULT/"   # Leon's own sample metrics stay behind
 cd "$VAULT"
 ```
+
+If rsync is missing, copy `_brain/` and skip its `metrics/` folder.
 
 1. Write the interview answers into `_brain/config.json`: `owner`, `frozen_files`, `frozen_dirs`.
 2. If anything is frozen, record its checksums: `shasum -a 256 <files> > _brain/frozen.sha`.
