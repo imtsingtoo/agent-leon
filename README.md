@@ -2,7 +2,7 @@
 
 ## Abstract
 
-Researchers often run several projects, in the same domain or in different ones. Insight rarely moves between them: notes are siloed per project, and AI assistants forget everything between sessions. **Leon** is a personal knowledge base, kept as plain markdown and maintained by an LLM agent. It stores each idea once, links it to every project that uses it, and surfaces connections across domains. Its value is **interpolation**: research done in one context can generate ideas in another.
+Researchers often run several projects, in the same domain or in different ones. Insight rarely moves between them: notes are siloed per project, and AI assistants forget everything between sessions. **Leon** is a personal knowledge base, kept as plain markdown and maintained by an LLM agent. It stores each idea once, links it to every project that uses it, and surfaces connections across domains. Its value is **interpolation**: research done in one context can generate ideas in another. The name comes from Leonardo da Vinci, whose notebooks mixed anatomy, hydraulics and art on the same page and reasoned by analogy across them, and from the Renaissance commonplace books that indexed excerpts by topic so ideas could be recombined. Leon is a digital version of that practice, with an agent doing the indexing and linking.
 
 ## 1. Why
 
@@ -24,8 +24,6 @@ flowchart TB
 - **Silos**: what you learn for project A is invisible from project B.
 - **Amnesia**: assistants re-derive context and repeat mistakes every session.
 - **Search ≠ structure**: retrieval finds documents, not the relationships between them.
-
-*Inspiration:* Leonardo da Vinci's notebooks mixed anatomy, hydraulics and art on the same page and reasoned by analogy across them. Renaissance commonplace books indexed excerpts by topic so ideas from different sources could be recombined. Leon is a digital version of that practice, with an agent doing the indexing and linking.
 
 ## 2. Architecture
 
