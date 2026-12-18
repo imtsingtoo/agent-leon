@@ -1,6 +1,8 @@
 {
   "owner": "owner",
-  "frozen_files": [],
+  "frozen_files": [
+    "cooking/board.md"
+  ],
   "frozen_dirs": [],
   "skip_dirs": [
     "templates",

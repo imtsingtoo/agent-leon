@@ -157,6 +157,9 @@ vault/
 | `new-subject NAME` | create a subject folder and hub |
 | `highlights [PDF\|folder] [--json] [--write]` | PDF highlight annotations (plus Skim notes and PDF++ links); all count as important, colours mean only what you define; no path = interest ranking |
 | `survey` | read-only inventory of an existing folder before adopting it |
+| `board [PAGE\|text] [--all]` | read-only: your task-board cards, or the ones related to a page |
+| `bridge accept\|reject A B [--rel R] [--reason T]` | records your verdict on a connection; accept adds the link, reject stops it being suggested |
+| `idea mark PAGE promising\|tried\|dead` | records how an idea turned out |
 
 The manual walkthrough is in [ONBOARDING.md](ONBOARDING.md).
 

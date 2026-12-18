@@ -43,8 +43,9 @@ Nothing is deleted, your own writing is never rewritten, and nothing leaves your
 | You say | Leon does |
 |---|---|
 | "Leon, ingest this paper / my notes" | checks what already exists, files it, links it, generalizes it into patterns |
-| "Ask Leon: …" | answers from across all your subjects, citing pages |
+| "Ask Leon: …" | answers from across all your subjects, citing pages, and says which cards on your task board it bears on (it never edits the board) |
 | "Leon, read my highlights in …" | treats everything you highlighted as important: proposes claims and terms from it and ranks those pages higher; asks what your colours mean, if you use several |
+| "That link is good" / "not useful" | records your verdict; `stats` shows how often Leon's suggested connections are right |
 | "Leon, new project: …" | creates the project and links what it can borrow from other subjects |
 | "No, I meant …" | logs the correction and follows it from then on |
 | "Leon, reindex" | rebuilds links and suggests bridges you haven't made |

@@ -28,8 +28,10 @@ import re
 import shutil
 import subprocess
 import sys
+import contextlib
 import datetime
 import difflib
+import io
 import hashlib
 import tempfile
 import unicodedata
@@ -721,7 +723,7 @@ GENERIC_TYPES = ("hub", "schema", "self", "index", "log", "pattern")
 GLOBAL_SUBJECTS = ("global", "_root", "_brain")
 
 
-def bridge_candidates(top=15):
+def bridge_candidates(top=15, keep_rejected=False):
     """Unlinked cross-subject pairs, scored by three signals (shown separately):
     structure = Adamic-Adar over shared neighbours (+1 per unlinked mention of the other's name),
     text      = 2 x TF-IDF cosine of what the pages are about (similar, not identical, wording),
@@ -740,10 +742,13 @@ def bridge_candidates(top=15):
             pats[pg.path].add(pat)
     bodies = {pg.path: FENCE_RE.sub("", strip_generated(pg.body)) for pg in elig}
     interest = interest_map(pages)
+    rejected = set() if keep_rejected else rejected_pairs()
     rows = []
     for i, a in enumerate(elig):
         for b in elig[i + 1:]:
             if a.subject == b.subject or linked(a, b, nbr):
+                continue
+            if rejected and frozenset((a.name.lower(), b.name.lower())) in rejected:
                 continue
             shared = (nbr[a.path] & nbr[b.path]) - hubs
             st = sum(1 / math.log(len(nbr[x]) + 1.5) for x in shared) if len(shared) >= 2 else 0.0
@@ -1708,6 +1713,239 @@ def snapshot_rows():
     return out
 
 
+# ---------------------------------------------------------------- feedback: is interpolation any good?
+# Every suggested bridge the owner accepts or rejects, and every idea they try or drop, is a label.
+# Labels go to _brain/metrics/feedback.jsonl with the scores the tool gave at the time, so `stats`
+# can report precision overall and per signal (which signal actually predicts a good connection).
+IDEA_STATES = ("promising", "tried", "dead")
+FEEDBACK_FIELDS = ["ts", "kind", "decision", "a", "b", "subjects", "rel", "reason", "score", "structure",
+                   "text", "pattern", "interest", "suggested", "page", "example"]
+
+
+def add_fm_list_item(path, key, value):
+    """Append `value` to the frontmatter list `key` (creating it). Adds frontmatter only; body untouched."""
+    text = read(path)
+    fm, body = split_frontmatter(text)
+    item = f'  - "{value}"'
+    lines = fm.splitlines() if fm else []
+    for i, ln in enumerate(lines):
+        m = re.match(rf"^{re.escape(key)}:\s*(.*)$", ln)
+        if not m:
+            continue
+        if value in fm:
+            return False
+        if m.group(1).strip() in ("", "[]"):
+            lines[i] = f"{key}:"
+            j = i + 1
+            while j < len(lines) and lines[j].startswith("  - "):
+                j += 1
+            lines.insert(j, item)
+        else:  # inline value: turn into a list
+            lines[i] = f"{key}:"
+            lines.insert(i + 1, f"  - {m.group(1).strip()}")
+            lines.insert(i + 2, item)
+        break
+    else:
+        lines += [f"{key}:", item]
+    write_file(path, "---\n" + "\n".join(lines) + "\n---\n" + body)
+    return True
+
+
+def set_fm_value(path, key, value):
+    text = read(path)
+    fm, body = split_frontmatter(text)
+    lines = fm.splitlines() if fm else []
+    for i, ln in enumerate(lines):
+        if re.match(rf"^{re.escape(key)}:", ln):
+            lines[i] = f"{key}: {value}"
+            break
+    else:
+        lines.append(f"{key}: {value}")
+    write_file(path, "---\n" + "\n".join(lines) + "\n---\n" + body)
+
+
+def _page_by_name(name, names, aliases, by_path):
+    r = resolve(name, names, aliases)
+    return by_path.get(r) if r else None
+
+
+def rejected_pairs():
+    """Pairs whose latest bridge decision is 'reject': suggest never proposes them again."""
+    last = {}
+    for r in _read_jsonl("feedback.jsonl"):
+        if r.get("kind") == "bridge":
+            last[frozenset((r.get("a", "").lower(), r.get("b", "").lower()))] = r.get("decision")
+    return {k for k, v in last.items() if v == "reject"}
+
+
+def _signals_for(a, b):
+    for x, y, sc, st, lx, pt, why in bridge_candidates(top=10 ** 6, keep_rejected=True):
+        if {x.path, y.path} == {a.path, b.path}:
+            hi = re.search(r"highlighted (\d+)x", why)
+            return {"score": round(sc, 3), "structure": round(st, 3), "text": round(lx, 3), "pattern": pt,
+                    "interest": int(hi.group(1)) if hi else 0, "suggested": True}
+    return {"score": None, "structure": None, "text": None, "pattern": None, "interest": None, "suggested": False}
+
+
+def _refresh_candidates_block():
+    if CAND_START in read(os.path.join(BRAIN, "bridges.md")):
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_suggest(write=True)
+
+
+def _add_confirmed_line(a, b, rel_name, reason, names):
+    path = os.path.join(BRAIN, "bridges.md")
+    text = read(path)
+    line = (f"- **{a.subject} ↔ {b.subject}:** {wikilink(a.path, names)} → `{rel_name}` → {wikilink(b.path, names)}"
+            + (f": {reason}" if reason else "") + f" _(confirmed {datetime.date.today().isoformat()})_")
+    if line.split(" _(confirmed")[0] in text:
+        return
+    m = re.search(r"^## Confirmed[ \t]*\n", text, re.M)
+    if m:
+        nxt = re.search(r"^## ", text[m.end():], re.M)
+        end = m.end() + (nxt.start() if nxt else len(text) - m.end())
+        section = text[m.end():end].rstrip("\n")
+        new = text[:m.end()] + (section + "\n" if section.strip() else "\n") + line + "\n\n" + text[end:].lstrip("\n")
+    else:
+        c = re.search(r"^## Candidates", text, re.M) or re.search(re.escape(BL_START), text)
+        at = c.start() if c else len(text)
+        new = text[:at].rstrip("\n") + "\n\n## Confirmed\n\n" + line + "\n\n" + text[at:]
+    write_file(path, new)
+
+
+def cmd_bridge(decision, a_name, b_name, rel_name="related", reason=""):
+    pages, names, aliases, by_path, inbound, broken = graph()
+    a, b = (_page_by_name(n, names, aliases, by_path) for n in (a_name, b_name))
+    missing = [n for n, p in ((a_name, a), (b_name, b)) if p is None]
+    if missing:
+        sys.exit("bridge: no page named " + ", ".join(f"'{m}'" for m in missing))
+    sig = _signals_for(a, b)
+    if decision == "accept":
+        if rel_name == "analogous-to":
+            print("note: analogous-to also needs 'alike:' and 'differs:' lines in the body (lint checks)")
+        src, dst = (a, b) if not is_protected(a.path) else (b, a)
+        if is_protected(src.path):
+            sys.exit("bridge: both pages are frozen; add the link by hand")
+        added = add_fm_list_item(src.path, rel_name, f"[[{dst.name}]]")
+        _add_confirmed_line(a, b, rel_name, reason, names)
+        print(f"accepted: {src.name} → {rel_name} → {dst.name}" + ("" if added else " (link already there)"))
+    else:
+        print(f"rejected: {a.name} ↔ {b.name}; suggest won't propose it again")
+    _append_jsonl("feedback.jsonl", {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "bridge", "decision": decision, "a": a.name, "b": b.name,
+                                     "subjects": [a.subject, b.subject], "rel": rel_name if decision == "accept" else None,
+                                     "reason": reason or None, **sig})
+    _refresh_candidates_block()
+
+
+def cmd_idea(page_name, state, reason=""):
+    pages, names, aliases, by_path, inbound, broken = graph()
+    pg = _page_by_name(page_name, names, aliases, by_path)
+    if pg is None:
+        sys.exit(f"idea: no page named '{page_name}'")
+    if pg.type not in ("idea", "project"):
+        sys.exit(f"idea: '{pg.name}' is a {pg.type or 'untyped'} page; mark idea or project pages")
+    if is_protected(pg.path):
+        sys.exit(f"idea: '{pg.name}' is frozen")
+    set_fm_value(pg.path, "idea_status", state)
+    set_fm_value(pg.path, "updated", datetime.date.today().isoformat())
+    _append_jsonl("feedback.jsonl", {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "idea", "decision": state, "page": pg.name,
+                                     "subjects": [pg.subject], "reason": reason or None})
+    print(f"{pg.name}: idea_status → {state}")
+
+
+def feedback_summary():
+    rows = _read_jsonl("feedback.jsonl")
+    last = {}
+    for r in rows:
+        if r.get("kind") == "bridge":
+            last[frozenset((r.get("a", "").lower(), r.get("b", "").lower()))] = r
+    bridges = list(last.values())
+    acc = [r for r in bridges if r.get("decision") == "accept"]
+    by_signal = {}
+    for sig in ("structure", "text", "pattern", "interest"):
+        hit = [r for r in bridges if (r.get(sig) or 0) > 0]
+        by_signal[sig] = (sum(1 for r in hit if r.get("decision") == "accept"), len(hit))
+    ideas = {}
+    for r in rows:
+        if r.get("kind") == "idea":
+            ideas[r.get("page")] = r.get("decision")
+    backlog = 0
+    bpath = os.path.join(BRAIN, "bridges.md")
+    if os.path.exists(bpath):
+        m = CAND_RE.search(read(bpath))
+        backlog = len(re.findall(r"^- \[\[", m.group(0), re.M)) if m else 0
+    return {"reviewed": len(bridges), "accepted": len(acc),
+            "precision": (len(acc) / len(bridges)) if bridges else None,
+            "suggested_reviewed": sum(1 for r in bridges if r.get("suggested")),
+            "by_signal": by_signal, "ideas": dict(Counter(ideas.values())), "backlog": backlog,
+            "examples": any(r.get("example") for r in rows), "rows": rows}
+
+
+# ---------------------------------------------------------------- board (read-only awareness of the owner's task boards)
+CARD_RE = re.compile(r"^\s*[-*] \[([ xX])\] (.+)$")
+
+
+def board_cards(pages):
+    """Cards on every task board in the vault, frozen ones included. Reads only; never writes a board."""
+    out = []
+    for pg in pages:
+        if not is_board(pg):
+            continue
+        column = ""
+        for line in pg.body.splitlines():
+            h = re.match(r"^#{1,6}\s+(.+)$", line)
+            if h:
+                column = h.group(1).strip()
+                continue
+            m = CARD_RE.match(line)
+            if m:
+                raw = m.group(2).strip()
+                plain = re.sub(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]", lambda x: x.group(2) or x.group(1), raw)
+                plain = re.sub(r"[*_`]|(?<!\w)#[\w/-]+", "", plain).strip()
+                out.append({"board": rel(pg.path), "column": column, "done": m.group(1) != " ",
+                            "text": plain, "links": [t for t in extract_links(raw)]})
+    return out
+
+
+def cmd_board(query="", top=8, show_done=False):
+    pages, names, aliases, by_path, inbound, broken = graph()
+    cards = [c for c in board_cards(pages) if show_done or not c["done"]]
+    if not cards:
+        print("No task boards found (a page whose lines are mostly `- [ ]` cards).")
+        return
+    if not query:
+        for b in sorted({c["board"] for c in cards}):
+            print(f"# {b} — read-only")
+            col = None
+            for c in (x for x in cards if x["board"] == b):
+                if c["column"] != col:
+                    col = c["column"]
+                    print(f"\n## {col or '(no column)'}")
+                print(f"- {'[x] ' if c['done'] else ''}{c['text'][:120]}")
+            print()
+        return
+    target = _page_by_name(query, names, aliases, by_path)
+    qtext = query if target is None else " ".join([target.name, target.gist(), " ".join(aliases_of(target)),
+                                                   " ".join(target.links), target.body[:4000]])
+    qt = Counter(tokens(qtext))
+    scored = []
+    for c in cards:
+        ct = set(tokens(c["text"]))
+        shared = sorted(t for t in ct if t in qt)
+        direct = target is not None and any(resolve(l, names, aliases) == target.path for l in c["links"])
+        score = (2 if direct else 0) + len(shared) / (1 + len(ct)) ** 0.5
+        if direct or len(shared) >= (1 if len(ct) <= 4 else 2):
+            scored.append((score, c, shared, direct))
+    scored.sort(key=lambda x: -x[0])
+    label = target.name if target else f"“{query}”"
+    print(f"# cards related to {label} ({len(scored)} of {len(cards)} open card(s); boards are read-only)")
+    for sc, c, shared, direct in scored[:top]:
+        why = "links to it" if direct else "shared: " + ", ".join(shared[:5])
+        print(f"- [{c['column']}] {c['text'][:110]}  — {why}  ({c['board']})")
+    if not scored:
+        print("- none; if this is new work, suggest a card to the owner (never add it yourself)")
+
+
 def cmd_metrics(a):
     """`stats`: usage summary + graph growth; --csv DIR exports both tables; --pages shows page counts."""
     if a.pages_table:
@@ -1732,7 +1970,15 @@ def cmd_metrics(a):
             print(f"- {k}: {f[k]} → {l[k]}")
         sts = sorted({k for r in snaps for k in r if k.startswith("status:")})
         print("- pages by status: " + ", ".join(f"{k[7:]} {f.get(k, 0)} → {l.get(k, 0)}" for k in sts))
-    if any(r.get("example") for r in _read_jsonl("usage.jsonl")):
+    fb = feedback_summary()
+    print(f"\n## Interpolation quality (feedback.jsonl: {len(fb['rows'])} line(s))")
+    pct = lambda n, d: f"{100 * n / d:.0f}% ({n}/{d})" if d else "n/a"
+    print(f"- bridges reviewed: {fb['reviewed']} ({fb['suggested_reviewed']} had been suggested); "
+          f"precision {pct(fb['accepted'], fb['reviewed'])}")
+    print("- precision when a signal fired: " + ", ".join(f"{k} {pct(*v)}" for k, v in fb["by_signal"].items()))
+    print(f"- review backlog: {fb['backlog']} unreviewed candidate(s) in bridges.md")
+    print("- ideas: " + (", ".join(f"{k} {v}" for k, v in sorted(fb["ideas"].items())) or "none marked"))
+    if any(r.get("example") for r in _read_jsonl("usage.jsonl")) or fb["examples"]:
         print("\n(includes lines marked \"example\": true — demo data, not real usage)")
     if a.csv:
         usage = _read_jsonl("usage.jsonl")
@@ -1741,7 +1987,9 @@ def cmd_metrics(a):
         for r in snaps:
             cols += [k for k in r if k not in cols]
         _write_csv(os.path.join(a.csv, "snapshots.csv"), cols, snaps)
-        print(f"\nCSV written: {os.path.join(a.csv, 'usage.csv')}, {os.path.join(a.csv, 'snapshots.csv')}")
+        _write_csv(os.path.join(a.csv, "feedback.csv"), FEEDBACK_FIELDS, fb["rows"])
+        print(f"\nCSV written: {os.path.join(a.csv, 'usage.csv')}, {os.path.join(a.csv, 'snapshots.csv')}, "
+              f"{os.path.join(a.csv, 'feedback.csv')}")
 
 
 # ---------------------------------------------------------------- survey (read-only, for adopting an existing vault)
@@ -1852,14 +2100,18 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="brain.py", description="Maintain a Leon brain (Obsidian + agent-maintained wiki).")
     ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject",
-                                       "log-usage", "candidates", "survey", "highlights"])
-    ap.add_argument("name", nargs="?", help="subject name (new-subject), name/phrase (candidates), PDF or folder (highlights)")
+                                       "log-usage", "candidates", "survey", "highlights", "bridge", "idea", "board"])
+    ap.add_argument("name", nargs="?", help="subject name (new-subject), name/phrase (candidates, board), PDF or folder (highlights); accept|reject (bridge); mark (idea)")
+    ap.add_argument("more", nargs="*", help='bridge: accept|reject "A" "B"; idea: mark "PAGE" promising|tried|dead')
+    ap.add_argument("--rel", default="related", help="bridge accept: relation to add (default related)")
+    ap.add_argument("--reason", default="", help="bridge/idea: why, in a few words")
     ap.add_argument("--gist", default="", help="candidates: one-line description of the new idea")
     ap.add_argument("--pattern", help="candidates: bonus for pages that are instances of this pattern")
     ap.add_argument("--root", help="folder that contains _brain/ (default: inferred from this file)")
     ap.add_argument("--vault", help="Obsidian vault root for link resolution (default: auto-detect .obsidian/)")
     ap.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
     ap.add_argument("--write", action="store_true", help="suggest: write candidates into bridges.md; highlights: file them into the source note")
+    ap.add_argument("--all", action="store_true", help="board: include done cards")
     ap.add_argument("--top", type=int, help="suggest (default 15) / candidates (default 8): rows to show")
     ap.add_argument("--csv", metavar="DIR", help="stats: also export usage.csv and snapshots.csv to DIR")
     ap.add_argument("--pages-table", action="store_true", help="stats: page counts by subject/type/status instead")
@@ -1892,6 +2144,16 @@ def main(argv=None):
     elif a.command == "suggest":
         cmd_suggest(write=a.write, top=a.top or 15)
         log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top or 15} candidates")
+    elif a.command == "board":
+        cmd_board(a.name or "", a.top or 8, a.all)
+    elif a.command == "bridge":
+        if a.name not in ("accept", "reject") or len(a.more) != 2:
+            ap.error('usage: bridge accept|reject "PAGE A" "PAGE B" [--rel RELATION] [--reason TEXT]')
+        cmd_bridge(a.name, a.more[0], a.more[1], a.rel, a.reason)
+    elif a.command == "idea":
+        if a.name != "mark" or len(a.more) != 2 or a.more[1] not in IDEA_STATES:
+            ap.error('usage: idea mark "PAGE" promising|tried|dead [--reason TEXT]')
+        cmd_idea(a.more[0], a.more[1], a.reason)
     elif a.command == "highlights":
         cmd_highlights(a.name, as_json=a.json is not None, write=a.write, top=a.top or 15)
         if a.name and a.write:

@@ -67,6 +67,18 @@ Before working in this vault, read `_brain/BRAIN.md` and follow its Session star
 Call the knowledge base "Leon".
 ```
 
+### Keep your own version (optional, your call)
+
+Leon sets none of this up for you. Pick what fits:
+
+| You want | Do this |
+|---|---|
+| To customise the tool or schema and still pull updates | Fork `agent-leon` on GitHub and install from your fork |
+| Undo history for your notes | `git init` inside the vault, local only (no remote) |
+| History plus an off-machine copy | Push the vault to a **private** repository |
+
+> **Keep the tool and your notes apart.** A fork of a public repo is public. Never commit your vault to it.
+
 ## 4. Adopting an existing project
 
 Already have a folder of notes? Don't start over: adopt it in place. Example: `garden-notes/`, a messy tomato-blight project (loose notes, a PDF, a meeting note, a task board, links to pages that don't exist, a duplicate review). It ships as `fixtures/garden-notes/`, so you can rehearse on it first.
@@ -218,7 +230,7 @@ last_reviewed: 2026-01-25
 python3 _brain/tools/brain.py reindex --root demo
 ```
 ```
-reindex: backlinks updated on 3 page(s); index rebuilt; 0 broken link(s) remain
+reindex: backlinks updated on 6 page(s); index rebuilt; 0 broken link(s) remain
 ```
 
 The pattern page now lists its instances across three subjects:
@@ -257,7 +269,7 @@ The answer comes from cooking, not gardening: in pickling, sourness means bacter
 python3 _brain/tools/brain.py log-usage --root demo --op query --pages "index;Compost project;Composting;Slow transformation by microbes;Pickling" --hops 2 --summary "why does my compost smell sour?"
 ```
 ```
-logged query: 5 page(s) read, ~1438 est. tokens vs ~6284 for the whole brain (77.1% less); subjects: cooking, gardening
+logged query: 5 page(s) read, ~1451 est. tokens vs ~6361 for the whole brain (77.2% less); subjects: cooking, gardening
 ```
 
 **⑥ Read your highlights.** Researchers highlight what they care about, so Leon treats every highlight as **important**. Colours mean nothing unless you say so. The demo paper has nine highlights in four colours:
@@ -299,13 +311,49 @@ python3 _brain/tools/brain.py highlights --root demo --top 3
 | Ghostscript (`gs`) | if installed: the highlighted words |
 | macOS PDFKit (compiled once with `swiftc`) | Mac only: correct spaces between words |
 
+**⑦ Connect it to your work, and grade Leon's connections.** The demo has a task board, `cooking/board.md`, frozen in `config.json`. Leon reads it and never edits it. After answering a question, the agent checks which cards the answer bears on:
+
+```bash
+python3 _brain/tools/brain.py board "Maillard reaction" --root demo
+```
+```
+# cards related to Maillard reaction (4 of 6 open card(s); boards are read-only)
+- [Doing] Better weeknight steak  — shared: better, steak, weeknight  (cooking/board.md)
+- [To do] Sear test: dry-brined vs wet steak, compare browning  — shared: browning, dry, steak  (cooking/board.md)
+- [To do] Buy pH strips for the sourdough starter  — shared: ph, sourdough  (cooking/board.md)
+- [Ideas] Try a koji-cured steak  — shared: steak  (cooking/board.md)
+```
+
+When a finding implies new work, the agent suggests the card's wording; you add it.
+
+Suggested bridges are only worth something if they're right, so every verdict is recorded. Say "that link is good" or "not useful" and the agent runs:
+
+```bash
+python3 _brain/tools/brain.py bridge accept "Vinaigrette" "Emulsions" --rel used-in --reason "mustard is the emulsifier" --root demo
+python3 _brain/tools/brain.py bridge reject "Sourdough project" "pH" --reason "too loose" --root demo
+python3 _brain/tools/brain.py stats --root demo
+```
+```
+accepted: Vinaigrette → used-in → Emulsions
+rejected: Sourdough project ↔ pH; suggest won't propose it again
+...
+## Interpolation quality (feedback.jsonl: 4 line(s))
+- bridges reviewed: 4 (4 had been suggested); precision 50% (2/4)
+- precision when a signal fired: structure 50% (2/4), text n/a, pattern n/a, interest 100% (2/2)
+- review backlog: 5 unreviewed candidate(s) in bridges.md
+- ideas: none marked
+```
+
+Accepting adds the typed link and a Confirmed line in `bridges.md`; rejecting keeps the pair out of future suggestions. Each verdict stores the scores the pair had, so over time `stats` shows which signal actually predicts a good connection. (The demo includes two verdicts marked `"example": true`.) For project ideas, `idea mark "<project>" promising|tried|dead` records how they turned out.
+
 ## 6. Daily loop
 
 | When | You say | What happens |
 |---|---|---|
 | You read or meet something | "Leon, ingest this paper / my notes" | `candidates` → decision → ladder → links → log |
-| You have a question | "Ask Leon …" | index → 2-hop walk + patterns → cited answer, cross-subject ideas |
+| You have a question | "Ask Leon …" | index → 2-hop walk + patterns → cited answer, cross-subject ideas, related board cards |
 | You've highlighted a paper | "Leon, read my highlights in …" | `highlights` → every highlight counts as important; proposes claims and terms; asks what your colours mean if you use several |
+| Leon suggests a connection | "that link is good" / "not useful" | `bridge accept` adds the link; `bridge reject` stops it being suggested; both are scored in `stats` |
 | An idea strikes | "Leon, new project: …" | project page with `borrows-from:` across subjects |
 | It gets something wrong | "No, I meant …" | logged in `self/corrections log.md`, followed from then on |
 | After a batch / weekly | "Leon, reindex" | index, backlinks, pattern instances, bridge candidates |
@@ -347,6 +395,8 @@ python3 _brain/tools/brain.py stats --root demo --csv demo-out
 | cross-subject rate | how often answers draw on 2+ subjects (interpolation in practice) |
 | `cross_subject_links`, patterns per snapshot | whether the graph is getting more connected |
 | `candidates` runs vs new pages | how often dedupe prevented a duplicate |
+| bridge precision, by signal | how often suggested connections are right, and which signal (structure, text, pattern, highlights) predicts it |
+| idea outcomes | how many connection-born ideas you found promising, tried or dropped |
 
 Token figures are estimates (characters ÷ 4); real counts are recorded only when the agent reports them.
 

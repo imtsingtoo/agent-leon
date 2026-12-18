@@ -142,6 +142,7 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 2. Spreading activation: open the best-matching pages, then follow links and backlinks **two hops** out, preferring typed relations, evergreen or high-confidence pages, and pages the owner's highlights point at (`brain.py highlights` with no path ranks them by interest).
 3. **Interpolate:** from each page you hit, follow `instance-of:` to its pattern and `analogous-to:` links, and look at sibling instances in *other* subjects. Propose concrete transfers ("X in subject A suggests trying Y here").
 4. Answer with citations to pages. Say what is seed or low confidence.
+   **Relate it to the owner's work:** run `brain.py board "<main page or topic>"`. If cards come back, say which ones the answer bears on ("this matters for your card *Sear test* in To do"). If a finding implies new work, suggest a card's wording in chat. Boards are read-only: never add, move or tick a card yourself.
 5. Offer to file a durable answer as a `syntheses/` page.
 6. **Log usage:** `brain.py log-usage --op query --pages "<every page you actually read, index included>" --hops N --summary "<short question>"`. List only pages you really opened; the tool computes the token estimates.
 
@@ -149,7 +150,11 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 1. Replay [[log]] since the last reindex.
 2. Consolidate: merge duplicates (keep the older name and add the other as an alias), and promote seed → growing → evergreen.
 3. Run `brain.py reindex`. It regenerates [[index]], rebuilds every Backlinks block, and writes scored candidate links into the **Candidates (unreviewed)** section of [[bridges]].
-4. Review the candidates: confirm real ones as links or bridge lines, and ignore the rest. Candidates never auto-link.
+4. Review the candidates with the owner. Candidates never auto-link. **Record every verdict, because these labels measure whether interpolation works:**
+   - Good connection → `brain.py bridge accept "<A>" "<B>" --rel <relation> --reason "<why>"`. This adds the typed link, writes a Confirmed line in [[bridges]], and logs the scores the pair had.
+   - Not useful → `brain.py bridge reject "<A>" "<B>" --reason "<why>"`; `suggest` never proposes it again.
+   - Same when the owner says it in passing ("that link is good", "no, unrelated"). For a project idea that came out of a connection: `brain.py idea mark "<project>" promising|tried|dead`.
+   - `brain.py stats` reports precision (accepted / reviewed), which signal predicted the accepted ones, the review backlog and idea outcomes.
 5. Log `## [date] reindex | …`.
 
 ### 4. Capture (continuous)
@@ -185,10 +190,11 @@ The design makes claims (index-first retrieval reads less, links make subjects m
   - `actual_input_tokens`, `actual_output_tokens`: real counts **only** when the agent knows them; otherwise null. Never invent them.
   - `notes`, and `example: true` on demo data.
 - `_brain/metrics/snapshots.jsonl`: one line per reindex with page counts by type, status and subject, plus link, typed-relation, cross-subject-link, orphan and broken counts, and the vault token size. Charting it shows how the graph grows.
+- `_brain/metrics/feedback.jsonl`: one line per verdict, the labels for interpolation quality. A bridge line has `kind: bridge`, `decision` (accept | reject), `a`, `b`, `subjects`, `rel`, `reason`, and the scores the pair had when judged (`score`, `structure`, `text`, `pattern`, `interest`, `suggested`). An idea line has `kind: idea`, `decision` (promising | tried | dead) and `page`. The latest verdict on a pair wins.
 - **Estimates are characters ÷ 4**, a rough rule of thumb for English text. They compare like with like (pages read vs all pages), but they are not billing numbers, and they leave out the agent's own prompt, the conversation and the answer.
 - `reindex`, `lint` and `suggest` log themselves, with null token estimates, because a local script spends no LLM tokens. Agents log query, ingest, capture and new-project.
-- `brain.py stats` summarises: operations per type, median and mean tokens read vs the baseline, the pooled savings ratio, the cross-subject rate, links added, and growth across snapshots. `--csv DIR` exports `usage.csv` and `snapshots.csv` for analysis.
+- `brain.py stats` summarises: operations per type, median and mean tokens read vs the baseline, the pooled savings ratio, the cross-subject rate, links added, growth across snapshots, and interpolation quality: bridge precision (accepted ÷ reviewed), precision for each signal when it fired, the unreviewed backlog and idea outcomes. `--csv DIR` exports `usage.csv`, `snapshots.csv` and `feedback.csv` for analysis.
 
 ## Tool
 
-`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]`, `suggest [--write] [--top N]` (boosts pairs the owner's highlights point at), `highlights [PDF|folder] [--json] [--write]` (PDF highlight annotations, Skim notes and PDF++ links; no path = interest ranking), `survey`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`.
+`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]` (usage, graph growth, interpolation quality), `suggest [--write] [--top N]` (boosts pairs the owner's highlights point at; skips rejected pairs), `bridge accept|reject A B [--rel R] [--reason T]`, `idea mark PAGE promising|tried|dead`, `board [PAGE|text] [--all]` (read-only: task-board cards, or those related to a page), `highlights [PDF|folder] [--json] [--write]` (PDF highlight annotations, Skim notes and PDF++ links; every highlight counts as important; no path = interest ranking), `survey`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`; `board` only reads.

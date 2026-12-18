@@ -77,7 +77,8 @@ If the vault has highlighted PDFs, run `python3 _brain/tools/brain.py highlights
 Tell the user, in a few lines:
 
 1. What you did: subjects, files moved, pages added, lint before → after, where the backup is, and which file got the two pointer lines (e.g. "I added 2 lines to `VAULT/AGENTS.md`; nothing global was touched").
-2. Five things they can say from now on, each with an example from their own notes:
+2. Optional, as a suggestion only: version history is their choice (fork the repo to customise Leon; `git init` the vault locally or push it to a **private** repo). Never set it up unless they ask, and never put their notes in a public fork.
+3. Five things they can say from now on, each with an example from their own notes:
 
 | Say | Leon does |
 |---|---|

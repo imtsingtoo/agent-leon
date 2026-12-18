@@ -27,7 +27,6 @@ _Generated 2026-12-17 by `brain.py suggest`. Unreviewed: confirm a candidate by 
 - [[Vinaigrette]] (cooking) ↔ [[Emulsions]] (chemistry) — score 1.00 (structure 1.00 · text 0.00 · pattern 0) — 'Emulsions' mentioned in Vinaigrette without a link
 - [[Sourdough project]] (cooking) ↔ [[pH]] (chemistry) — score 0.94 (structure 0.94 · text 0.00 · pattern 0) — shared: Fermentation, Maillard reaction
 - [[2026-01-10 steak night]] (cooking) ↔ [[Maillard reaction]] (chemistry) — score 0.91 (structure 0.91 · text 0.00 · pattern 0) — shared: Better weeknight steak, Searing
-- [[Cast iron skillet]] (cooking) ↔ [[Maillard reaction]] (chemistry) — score 0.91 (structure 0.91 · text 0.00 · pattern 0) — shared: Better weeknight steak, Searing
 - [[Better weeknight steak]] (cooking) ↔ [[Kitchen Chemistry Primer]] (chemistry) — score 0.88 (structure 0.88 · text 0.00 · pattern 0) — shared: Maillard reaction, pH
 - [[Searing]] (cooking) ↔ [[pH]] (chemistry) — score 0.85 (structure 0.85 · text 0.00 · pattern 0) — shared: Better weeknight steak, Maillard reaction
 

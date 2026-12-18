@@ -316,6 +316,50 @@ class BrainTest(unittest.TestCase):
         brain.configure(root)
         return root
 
+    # ---- interpolation feedback and board awareness
+    def quiet(self, fn, *args, **kw):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn(*args, **kw)
+        return buf.getvalue()
+
+    def test_bridge_accept_links_and_logs_scores(self):
+        root = self.use_example()
+        self.quiet(brain.cmd_bridge, "accept", "Vinaigrette", "Emulsions", "used-in", "mustard holds it")
+        fm = brain.parse_frontmatter(brain.split_frontmatter(brain.read(os.path.join(root, "cooking/concepts/Vinaigrette.md")))[0])
+        self.assertIn("[[Emulsions]]", fm.get("used-in", []))
+        self.assertIn("[[Vinaigrette]] → `used-in` → [[Emulsions]]", brain.read(os.path.join(root, "_brain/bridges.md")))
+        last = brain._read_jsonl("feedback.jsonl")[-1]
+        self.assertEqual((last["decision"], last["suggested"], last["structure"]), ("accept", True, 1.0))
+
+    def test_bridge_reject_is_never_suggested_again(self):
+        self.use_example()
+        pair = {"Sourdough project", "pH"}
+        self.assertTrue(any({a.name, b.name} == pair for a, b, *_ in brain.bridge_candidates(top=50)))
+        self.quiet(brain.cmd_bridge, "reject", "Sourdough project", "pH", "related", "")
+        self.assertFalse(any({a.name, b.name} == pair for a, b, *_ in brain.bridge_candidates(top=50)))
+        fb = brain.feedback_summary()  # 2 example lines + this one
+        self.assertEqual((fb["reviewed"], fb["accepted"]), (3, 1))
+        self.assertEqual(fb["by_signal"]["structure"], (1, 3))
+
+    def test_idea_mark_sets_status(self):
+        root = self.use_example()
+        self.quiet(brain.cmd_idea, "Better weeknight steak", "promising")
+        text = brain.read(os.path.join(root, "cooking/projects/Better weeknight steak.md"))
+        self.assertIn("idea_status: promising", text)
+        self.assertEqual(brain.feedback_summary()["ideas"], {"promising": 1})
+
+    def test_board_is_read_only_and_matches_cards(self):
+        root = self.use_example()
+        board = os.path.join(root, "cooking/board.md")
+        before = brain.read(board)
+        out = self.quiet(brain.cmd_board, "Maillard reaction")
+        self.assertIn("Sear test", out)
+        self.assertNotIn("Season the", out)  # done cards are hidden
+        self.assertEqual(brain.read(board), before)
+        self.assertTrue(brain.is_protected(board))
+
     # ---- PDF highlights
     def test_highlights_read_from_pdf_annotations(self):
         import make_demo_pdf
