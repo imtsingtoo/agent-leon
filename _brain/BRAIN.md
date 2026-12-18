@@ -111,6 +111,16 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 ### 1. Ingest (new paper, meeting, note, idea)
 1. Locate the item: `_brain/inbox/`, a file the owner names, or text pasted in chat.
 2. Pick its subject (ownership rule) and type. Raw material goes to `sources/<Title>/`; meetings and journals go to `episodes/`.
+   - **PDF with highlights:** the owner's highlights are their interest signal; read them first. `brain.py highlights "<pdf or folder>"` lists them (page, colour, role, text, comment; read-only). With the owner's OK, `--write` files them into the source note as a generated **Highlights** block, with page links. Then use them by role (colours → roles are set in `config.json` → `highlight_colors`):
+
+     | Role | Becomes |
+     |---|---|
+     | finding | a dated claim on the concept page it supports, cited to the page (`[[file.pdf#page=N]]`) |
+     | term | a concept or entity seed (run `candidates` first) and an entry in the subject's terms list |
+     | anchor | the structure of the source note (one heading per anchor) |
+     | background | context in the source note only; seed a concept only if the owner needed it explained |
+
+     Note in the [[learning trail]] what the owner tends to highlight (which roles, which topics).
 3. **Dedupe before creating anything.** Run `brain.py candidates "<name>" --gist "<one line>"` and read the top 3–5 pages. Decide for each new idea:
    - **same**: grow that page (add the new name as an alias), don't create a new one;
    - **narrower**: new page with `part-of:` the broader one;
@@ -134,7 +144,7 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 
 ### 2. Query (answer from the brain)
 1. Read [[index]], then the relevant hubs.
-2. Spreading activation: open the best-matching pages, then follow links and backlinks **two hops** out, preferring typed relations and evergreen or high-confidence pages.
+2. Spreading activation: open the best-matching pages, then follow links and backlinks **two hops** out, preferring typed relations, evergreen or high-confidence pages, and pages the owner's highlights point at (`brain.py highlights` with no path ranks them by interest).
 3. **Interpolate:** from each page you hit, follow `instance-of:` to its pattern and `analogous-to:` links, and look at sibling instances in *other* subjects. Propose concrete transfers ("X in subject A suggests trying Y here").
 4. Answer with citations to pages. Say what is seed or low confidence.
 5. Offer to file a durable answer as a `syntheses/` page.
@@ -186,4 +196,4 @@ The design makes claims (index-first retrieval reads less, links make subjects m
 
 ## Tool
 
-`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]`, `suggest [--write] [--top N]`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`.
+`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]`, `suggest [--write] [--top N]` (boosts pairs the owner's highlights point at), `highlights [PDF|folder] [--json] [--write]` (PDF highlight annotations, Skim notes and PDF++ links; no path = interest ranking), `survey`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`.

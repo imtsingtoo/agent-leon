@@ -57,6 +57,7 @@ Edit `_brain/config.json`:
 |---|---|
 | `owner` | your name; pages you write carry `author: <owner>` and are never rewritten |
 | `frozen_files` / `frozen_dirs` | anything the agent must never touch (e.g. `work/board.md`, `board_notes`) |
+| `highlight_colors` | your highlight colours → roles (`anchor`, `finding`, `term`, `background`); defaults cover Obsidian PDF++ and macOS Preview |
 | `stale_days` | how old `last_reviewed` may get before lint flags it |
 
 Append this to an instructions file inside the vault (`AGENTS.md`, `CLAUDE.md`, …), not to a global one such as `~/.claude/CLAUDE.md`:
@@ -259,12 +260,46 @@ python3 _brain/tools/brain.py log-usage --root demo --op query --pages "index;Co
 logged query: 5 page(s) read, ~1438 est. tokens vs ~6284 for the whole brain (77.1% less); subjects: cooking, gardening
 ```
 
+**⑥ Read your highlights.** Researchers highlight what they care about, so Leon reads the colours. The demo paper has nine highlights (blue = anchor, red = finding, purple = term, yellow = background; set your own in `config.json` → `highlight_colors`):
+
+```bash
+python3 _brain/tools/brain.py highlights "demo/chemistry/sources/Kitchen Chemistry Primer" --root demo --top 4
+```
+```
+## chemistry/sources/Kitchen Chemistry Primer/Kitchen Chemistry Primer.pdf — 9 highlight(s): finding 3 · anchor 2 · term 2 · background 2
+- p.1 [anchor/blue] 1. Browning  — Section 1
+- p.1 [finding/red] The Maillard reaction joins sugars and amino acids above about 140 degrees C.  — Why seared food tastes savoury
+- p.1 [finding/red] Dry surfaces brown faster, because water holds the surface at 100 degrees C.
+- p.1 [term/purple] Maillard reaction
+- … 5 more (use --top or --json)
+```
+
+That is read-only. `--write` files them into the paper's note as a generated **Highlights** block, grouped by role, each with a clickable `[[…pdf#page=N]]` link; re-running replaces only that block. The agent then turns findings into cited claims on concept pages and terms into concept seeds (after `candidates`). Highlights also act as an interest signal: `suggest` ranks pairs your highlights point at higher, and the query walk prefers them.
+
+```bash
+python3 _brain/tools/brain.py highlights "demo/chemistry/sources/Kitchen Chemistry Primer" --root demo --write
+python3 _brain/tools/brain.py highlights --root demo --top 3
+```
+```
+# interest: pages your highlights point at most (5 with any)
+   9  Kitchen Chemistry Primer (source, chemistry)
+   2  Maillard reaction (concept, chemistry)
+   1  Caramelization (concept, cooking)
+```
+
+| Highlight text comes from | Where |
+|---|---|
+| the annotation itself (page, colour, comment) | always, stdlib only |
+| Ghostscript (`gs`) | if installed: the highlighted words |
+| macOS PDFKit (compiled once with `swiftc`) | Mac only: correct spaces between words |
+
 ## 6. Daily loop
 
 | When | You say | What happens |
 |---|---|---|
 | You read or meet something | "Leon, ingest this paper / my notes" | `candidates` → decision → ladder → links → log |
 | You have a question | "Ask Leon …" | index → 2-hop walk + patterns → cited answer, cross-subject ideas |
+| You've highlighted a paper | "Leon, read my highlights in …" | `highlights` → findings, terms and anchors filed by colour role; interest ranking |
 | An idea strikes | "Leon, new project: …" | project page with `borrows-from:` across subjects |
 | It gets something wrong | "No, I meant …" | logged in `self/corrections log.md`, followed from then on |
 | After a batch / weekly | "Leon, reindex" | index, backlinks, pattern instances, bridge candidates |
@@ -319,4 +354,5 @@ Token figures are estimates (characters ÷ 4); real counts are recorded only whe
 | Two pages for one idea | `lint` "possible near-duplicates" → merge (alias), `part-of`, or `analogous-to` |
 | `candidates` misses an obvious match | It compares words, not meaning; give a richer `--gist`, add aliases to the existing page |
 | Agent skips steps | Ask it to re-read `_brain/BRAIN.md`; add the skipped step to the corrections log so it sticks |
+| Highlights listed without text | Install Ghostscript (`gs`); pages, colours and comments are read regardless. Some PDFs have no text for ligatures such as "fi", so a word can come out as "ndings" |
 | Want to preview a change | Add `--dry-run` to any command |

@@ -155,6 +155,7 @@ vault/
 | `stats [--csv DIR]` | usage and growth metrics |
 | `log-usage …` | record a query or ingest |
 | `new-subject NAME` | create a subject folder and hub |
+| `highlights [PDF\|folder] [--json] [--write]` | PDF highlight annotations (plus Skim notes and PDF++ links) by colour role; no path = interest ranking |
 | `survey` | read-only inventory of an existing folder before adopting it |
 
 The manual walkthrough is in [ONBOARDING.md](ONBOARDING.md).

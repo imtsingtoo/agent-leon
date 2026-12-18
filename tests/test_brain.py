@@ -7,8 +7,11 @@ import json
 import os
 import tempfile
 import unittest
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import sys
+sys.path.insert(0, HERE)  # make_demo_pdf
 TOOL = os.path.join(HERE, "..", "_brain", "tools", "brain.py")
 spec = importlib.util.spec_from_file_location("brain", TOOL)
 brain = importlib.util.module_from_spec(spec)
@@ -303,6 +306,68 @@ class BrainTest(unittest.TestCase):
         self.assertIn("- tomato-blight/Untitled.md", out.split("## Empty files")[1])
         self.assertIn("- private/", out.split("ignore filters")[1])
         self.assertIn("#tomatoes (1)", out)
+
+
+    def use_example(self):
+        """Copy the fictional demo vault into the temp dir and point the tool at it."""
+        import shutil
+        root = os.path.join(self.root, "demo")
+        shutil.copytree(os.path.join(HERE, "..", "example"), root)
+        brain.configure(root)
+        return root
+
+    # ---- PDF highlights
+    def test_highlights_read_from_pdf_annotations(self):
+        import make_demo_pdf
+        for objstm in (False, True):
+            pdf = os.path.join(self.root, f"demo-{objstm}.pdf")
+            with open(pdf, "wb") as fh:
+                fh.write(make_demo_pdf.make_pdf(objstm=objstm))
+            hls, _ = brain.read_highlights(pdf, with_text=False)
+            self.assertEqual(len(hls), 9, f"objstm={objstm}")
+            self.assertEqual([h["page"] for h in hls], [1] * 5 + [2] * 4)
+            self.assertEqual(Counter(h["role"] for h in hls),
+                             Counter({"finding": 3, "anchor": 2, "term": 2, "background": 2}))
+            self.assertEqual(hls[1]["comment"], "Why seared food tastes savoury")
+            self.assertEqual(hls[1]["author"], "demo")
+
+    def test_highlight_text_when_ghostscript_present(self):
+        import shutil as sh
+        if not sh.which("gs"):
+            self.skipTest("Ghostscript not installed")
+        root = self.use_example()
+        pdf = os.path.join(root, "chemistry", "sources", "Kitchen Chemistry Primer", "Kitchen Chemistry Primer.pdf")
+        hls, note = brain.read_highlights(pdf)
+        texts = [h["text"] for h in hls]
+        self.assertIn("Maillard reaction", texts)
+        self.assertIn("Mustard keeps a vinaigrette together because it coats the oil droplets.", texts)
+
+    def test_highlights_write_is_idempotent_and_appends_only(self):
+        root = self.use_example()
+        pdf = os.path.join(root, "chemistry", "sources", "Kitchen Chemistry Primer", "Kitchen Chemistry Primer.pdf")
+        note = os.path.join(os.path.dirname(pdf), "Kitchen Chemistry Primer.md")
+        before = readf(note)
+        run(brain.cmd_highlights, pdf, False, True)
+        after = readf(note)
+        self.assertIn(brain.HL_START, after)
+        self.assertIn("[[Kitchen Chemistry Primer.pdf#page=2|p.2]]", after)
+        head = before.split(brain.BL_START)[0].rstrip()
+        self.assertTrue(after.startswith(head), "text above the block changed")
+        run(brain.cmd_highlights, pdf, False, True)
+        self.assertEqual(after, readf(note), "second --write changed the note")
+        out = run(brain.cmd_reindex)
+        self.assertIn("0 broken", out)
+        im = brain.interest_map(brain.load()[0])
+        by_name = {os.path.basename(p)[:-3]: v for p, v in im.items()}
+        self.assertEqual(by_name["Kitchen Chemistry Primer"], 9)
+        self.assertEqual(by_name["Maillard reaction"], 2)
+
+    def test_colour_roles_and_pdfpp_links(self):
+        self.assertEqual(brain.classify_color(brain.hex_rgb("#7cc868"))[1], "finding")
+        self.assertEqual(brain.classify_color((0.0, 0.0, 0.0))[1], "unmapped")
+        links = brain.pdfpp_links("> [[Primer.pdf#page=3&selection=1,2,3,4&color=red|Primer, p.3]] Dry surfaces brown faster")
+        self.assertEqual((links[0]["page"], links[0]["role"]), (3, "finding"))
+        self.assertIn("Dry surfaces brown faster", links[0]["text"])
 
 
 if __name__ == "__main__":

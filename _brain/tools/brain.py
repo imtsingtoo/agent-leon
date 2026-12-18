@@ -20,12 +20,21 @@ Rules it follows (see _brain/BRAIN.md):
   * It only touches the region between <!-- backlinks:start --> and <!-- backlinks:end -->
     at the end of a page, and the region between <!-- index:start --> / <!-- index:end --> in index.md.
 """
+import html
 import json
 import os
+import plistlib
 import re
+import shutil
+import subprocess
 import sys
 import datetime
-from collections import defaultdict
+import difflib
+import hashlib
+import tempfile
+import unicodedata
+import zlib
+from collections import Counter, defaultdict
 
 DEFAULT_CONFIG = {
     "owner": "owner",            # value of `author:` on pages the human wrote
@@ -46,7 +55,7 @@ def configure(root=None, vault=None, dry_run=False):
     """Point the tool at a brain. root = folder that contains _brain/ (default: two levels above
     this file). vault = Obsidian vault root used for link resolution (default: the nearest folder
     at or above root that has .obsidian/, else root)."""
-    global ROOT, BRAIN, INDEX, VAULT, CFG, OWNER, PROTECTED_FILES, PROTECTED_DIRS, SKIP_DIRS, STALE_DAYS, DRY_RUN
+    global ROOT, BRAIN, INDEX, VAULT, CFG, OWNER, PROTECTED_FILES, PROTECTED_DIRS, SKIP_DIRS, STALE_DAYS, DRY_RUN, HL_COLORS
     ROOT = os.path.abspath(root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     BRAIN = os.path.join(ROOT, "_brain")
     INDEX = os.path.join(BRAIN, "index.md")
@@ -60,6 +69,7 @@ def configure(root=None, vault=None, dry_run=False):
     PROTECTED_DIRS = tuple(CFG["frozen_dirs"])
     SKIP_DIRS = tuple(CFG["skip_dirs"])
     STALE_DAYS = int(CFG["stale_days"])
+    HL_COLORS = CFG.get("highlight_colors") or DEFAULT_HL_COLORS
     VAULT = os.path.abspath(vault) if vault else find_vault(ROOT)
     DRY_RUN = dry_run
 
@@ -182,10 +192,10 @@ INST_RE = re.compile(r"^" + re.escape(INST_START) + r"[ \t]*$.*?^" + re.escape(I
 
 
 def strip_generated(body):
-    """Drop generated regions (Backlinks, bridge candidates, pattern instances) so they never feed the graph."""
+    """Drop generated regions (Backlinks, bridge candidates, pattern instances, highlights) so they never feed the graph."""
     b = find_block(body)
     body = body[:b[0]] if b else body
-    return INST_RE.sub("", CAND_RE.sub("", body))
+    return HL_RE.sub("", INST_RE.sub("", CAND_RE.sub("", body)))
 
 
 def extract_links(text):
@@ -715,7 +725,8 @@ def bridge_candidates(top=15):
     """Unlinked cross-subject pairs, scored by three signals (shown separately):
     structure = Adamic-Adar over shared neighbours (+1 per unlinked mention of the other's name),
     text      = 2 x TF-IDF cosine of what the pages are about (similar, not identical, wording),
-    pattern   = 1 per shared domain-free pattern (`instance-of:`)."""
+    pattern   = 1 per shared domain-free pattern (`instance-of:`).
+    Pairs the owner's PDF highlights point at get a small boost (0.25 x log(1 + highlights))."""
     import math
     pages, names, aliases, by_path, inbound, broken = graph()
     nbr = neighbours(pages, names, aliases, by_path)
@@ -728,6 +739,7 @@ def bridge_candidates(top=15):
         for pg in inst:
             pats[pg.path].add(pat)
     bodies = {pg.path: FENCE_RE.sub("", strip_generated(pg.body)) for pg in elig}
+    interest = interest_map(pages)
     rows = []
     for i, a in enumerate(elig):
         for b in elig[i + 1:]:
@@ -750,6 +762,10 @@ def bridge_candidates(top=15):
                 why.append("same pattern: " + ", ".join(sorted(os.path.basename(x)[:-3] for x in sp)))
             total = st + lx + pt
             if total >= 0.5:
+                hi = interest.get(a.path, 0) + interest.get(b.path, 0)
+                if hi:  # the owner's highlights point here: rank higher, never create a candidate alone
+                    total += 0.25 * math.log1p(hi)
+                    why.append(f"highlighted {hi}x")
                 rows.append((a, b, total, st, lx, pt, "; ".join(why)))
     rows.sort(key=lambda r: (-r[2], r[0].name.lower(), r[1].name.lower()))
     return rows[:top]
@@ -790,6 +806,634 @@ def cmd_suggest(write=False, top=15):
     if new != text:
         write_file(path, new)
     print(f"suggest: {len(cands)} candidate(s) written to bridges.md")
+
+
+# ---------------------------------------------------------------- PDF highlights (stdlib; Ghostscript optional)
+# A researcher's highlights are their interest signal. Read them straight from the PDF (standard
+# annotation objects, as written by Obsidian PDF++, PyMuPDF, Preview, Acrobat, Zotero, ...), map each
+# colour to a role, and optionally append a generated "## Highlights" block to the paper's source note.
+HL_START, HL_END = "<!-- highlights:start -->", "<!-- highlights:end -->"
+HL_RE = re.compile(r"^" + re.escape(HL_START) + r"[ \t]*$.*?^" + re.escape(HL_END) + r"[ \t]*$\n?", re.M | re.S)
+MARKUP = ("Highlight", "Underline", "Squiggly", "StrikeOut")
+DEFAULT_HL_COLORS = [  # Obsidian PDF++ default palette, then macOS Preview's highlight colours
+    {"name": "yellow", "hex": "#ffd000", "role": "background"},
+    {"name": "red", "hex": "#ea5252", "role": "finding"},
+    {"name": "blue", "hex": "#086ddd", "role": "anchor"},
+    {"name": "purple", "hex": "#bb61e5", "role": "term"},
+    {"name": "preview-yellow", "hex": "#facd5a", "role": "background"},
+    {"name": "preview-green", "hex": "#7cc868", "role": "finding"},
+    {"name": "preview-pink", "hex": "#fb5c89", "role": "term"},
+    {"name": "preview-blue", "hex": "#599efa", "role": "anchor"},
+    {"name": "preview-purple", "hex": "#c38dfa", "role": "term"},
+]
+HL_ROLES = {
+    "anchor": "structure: headings and the claim each section makes",
+    "finding": "key findings and conclusions → claims on concept pages",
+    "term": "key terms → concept seeds and the terms list",
+    "background": "context and definitions you needed",
+}
+PDF_WS, PDF_DELIM = b" \t\r\n\x00\x0c", b"()<>[]{}/%"
+
+
+class PdfRef(tuple):
+    pass
+
+
+class PdfName(str):
+    pass
+
+
+def _pdf_skip(d, i):
+    n = len(d)
+    while i < n:
+        c = d[i:i + 1]
+        if c in (b" ", b"\t", b"\r", b"\n", b"\x00", b"\x0c"):
+            i += 1
+        elif c == b"%":
+            while i < n and d[i:i + 1] not in (b"\r", b"\n"):
+                i += 1
+        else:
+            break
+    return i
+
+
+def _pdf_token_end(d, i):
+    n = len(d)
+    while i < n and d[i:i + 1] not in (b" ", b"\t", b"\r", b"\n", b"\x00", b"\x0c") and d[i] not in PDF_DELIM:
+        i += 1
+    return i
+
+
+NUM_RE = re.compile(rb"[+-]?(\d+\.?\d*|\.\d+)")
+REF_RE = re.compile(rb"\s+(\d+)\s+R(?![^\s()<>\[\]{}/%])")
+
+
+def _pdf_parse(d, i):
+    """Parse one PDF object at d[i:]; return (value, next index). Small, forgiving, stdlib only."""
+    i = _pdf_skip(d, i)
+    c = d[i:i + 1]
+    if d.startswith(b"<<", i):
+        out, i = {}, i + 2
+        while True:
+            i = _pdf_skip(d, i)
+            if d.startswith(b">>", i):
+                return out, i + 2
+            k, i = _pdf_parse(d, i)
+            v, i = _pdf_parse(d, i)
+            out[str(k)] = v
+    if c == b"[":
+        out, i = [], i + 1
+        while True:
+            i = _pdf_skip(d, i)
+            if d[i:i + 1] == b"]":
+                return out, i + 1
+            v, i = _pdf_parse(d, i)
+            out.append(v)
+    if c == b"(":
+        buf, depth, i = bytearray(), 1, i + 1
+        esc = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}
+        while i < len(d):
+            ch = d[i:i + 1]
+            if ch == b"\\":
+                nx = d[i + 1:i + 2]
+                if nx in esc:
+                    buf += esc[nx]; i += 2
+                elif nx in (b"\r", b"\n"):
+                    i += 2 + (nx == b"\r" and d[i + 2:i + 3] == b"\n")
+                elif nx.isdigit():
+                    m = re.match(rb"[0-7]{1,3}", d[i + 1:i + 4])
+                    buf.append(int(m.group(0), 8) & 255); i += 1 + len(m.group(0))
+                else:
+                    buf += nx; i += 2
+                continue
+            if ch == b"(":
+                depth += 1
+            elif ch == b")":
+                depth -= 1
+                if not depth:
+                    return bytes(buf), i + 1
+            buf += ch
+            i += 1
+        return bytes(buf), i
+    if c == b"<":
+        j = d.index(b">", i)
+        hx = re.sub(rb"\s", b"", d[i + 1:j])
+        return bytes.fromhex((hx + b"0" * (len(hx) % 2)).decode()), j + 1
+    if c == b"/":
+        j = _pdf_token_end(d, i + 1)
+        name = re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), d[i + 1:j])
+        return PdfName(name.decode("latin-1")), j
+    m = NUM_RE.match(d, i)
+    if m:
+        r = REF_RE.match(d, m.end())
+        if r and b"." not in m.group(0):
+            return PdfRef((int(m.group(0)), int(r.group(1)))), r.end()
+        s = m.group(0)
+        return (float(s) if b"." in s else int(s)), m.end()
+    j = _pdf_token_end(d, i)
+    word = d[i:j].decode("latin-1")
+    if j == i:  # stray delimiter; step over it
+        return None, i + 1
+    return {"true": True, "false": False, "null": None}.get(word, PdfName("@" + word)), j
+
+
+OBJ_RE = re.compile(rb"(?<![0-9])(\d+)\s+(\d+)\s+obj\b")
+
+
+def _pdf_stream(d, obj, i):
+    """If a stream follows the object dictionary at i, return its raw bytes and the index after it."""
+    i = _pdf_skip(d, i)
+    if not d.startswith(b"stream", i):
+        return None, i
+    i += 6
+    i += 2 if d.startswith(b"\r\n", i) else 1
+    n = obj.get("Length") if isinstance(obj, dict) else None
+    if isinstance(n, int) and d.startswith(b"endstream", _pdf_skip(d, i + n)):
+        return d[i:i + n], i + n
+    j = d.find(b"endstream", i)
+    j = len(d) if j < 0 else j
+    return d[i:j].rstrip(b"\r\n"), j
+
+
+def _pdf_decode(obj, raw):
+    f = obj.get("Filter")
+    f = f if isinstance(f, list) else [f] if f else []
+    for name in f:
+        if name in ("FlateDecode", "Fl"):
+            raw = zlib.decompress(raw)
+        else:
+            raise ValueError(f"unsupported stream filter {name}")
+    return raw
+
+
+class Pdf:
+    """Just enough of a PDF reader for annotations: objects (incl. object streams), pages, annots."""
+
+    def __init__(self, path):
+        with open(path, "rb") as fh:
+            d = fh.read()
+        self.encrypted = b"/Encrypt" in d
+        self.objs, i = {}, 0
+        while True:
+            m = OBJ_RE.search(d, i)
+            if not m:
+                break
+            try:
+                obj, j = _pdf_parse(d, m.end())
+                raw, j = _pdf_stream(d, obj, j)
+            except Exception:
+                i = m.end()
+                continue
+            self.objs[int(m.group(1))] = obj
+            if raw is not None and isinstance(obj, dict) and obj.get("Type") == "ObjStm":
+                try:
+                    self._objstm(obj, _pdf_decode(obj, raw))
+                except Exception:
+                    pass
+            i = max(j, m.end())
+
+    def _objstm(self, obj, data):
+        first, n = obj.get("First", 0), obj.get("N", 0)
+        head = [int(x) for x in data[:first].split()]
+        for k in range(min(n, len(head) // 2)):
+            num, off = head[2 * k], head[2 * k + 1]
+            try:
+                self.objs[num], _ = _pdf_parse(data, first + off)
+            except Exception:
+                pass
+
+    def get(self, v, depth=0):
+        while isinstance(v, PdfRef) and depth < 32:
+            v, depth = self.objs.get(v[0]), depth + 1
+        return v
+
+    def pages(self):
+        cats = [o for o in self.objs.values() if isinstance(o, dict) and o.get("Type") == "Catalog"]
+        out, seen = [], set()
+
+        def walk(node):
+            node_obj = self.get(node)
+            key = node[0] if isinstance(node, PdfRef) else id(node_obj)
+            if not isinstance(node_obj, dict) or key in seen:
+                return
+            seen.add(key)
+            kids = self.get(node_obj.get("Kids"))
+            if kids is not None and node_obj.get("Type") != "Page":
+                for k in kids:
+                    walk(k)
+            else:
+                out.append(node_obj)
+        if cats:
+            walk(cats[-1].get("Pages"))
+        return out
+
+
+def pdf_text(v):
+    if isinstance(v, bytes):
+        if v.startswith(b"\xfe\xff"):
+            return v[2:].decode("utf-16-be", "replace")
+        if v.startswith(b"\xef\xbb\xbf"):
+            return v[3:].decode("utf-8", "replace")
+        return v.decode("latin-1")
+    return "" if v is None else str(v)
+
+
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[k:k + 2], 16) / 255 for k in (0, 2, 4))
+
+
+def rgb_hex(c):
+    return "#" + "".join(f"{max(0, min(255, round(x * 255))):02x}" for x in c)
+
+
+def classify_color(rgb):
+    """Nearest configured colour → (name, role). Unmapped if nothing is reasonably close."""
+    if not rgb:
+        return "none", "unmapped"
+    best = min(HL_COLORS, key=lambda e: sum((a - b) ** 2 for a, b in zip(rgb, hex_rgb(e["hex"]))))
+    dist = sum((a - b) ** 2 for a, b in zip(rgb, hex_rgb(best["hex"]))) ** 0.5
+    return (best["name"], best["role"]) if dist <= 0.6 else (rgb_hex(rgb), "unmapped")
+
+
+def _gs_text(path, pages):
+    """Text under highlights via Ghostscript's txtwrite device (optional). {page: [(x0, y, x1, size, ch)]}."""
+    gs = shutil.which("gs") or shutil.which("gswin64c")
+    if not gs or not pages:
+        return None
+    out = {}
+    for p in sorted(pages):
+        try:
+            xml = subprocess.run([gs, "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=txtwrite",
+                                  "-dTextFormat=0", f"-dFirstPage={p}", f"-dLastPage={p}", "-sOutputFile=-", path],
+                                 capture_output=True, timeout=120).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            return None
+        chars = []
+        for sm in re.finditer(r'<span bbox="[^"]*"[^>]*?size="([\d.]+)"[^>]*>(.*?)</span>', xml, re.S):
+            size = float(sm.group(1))
+            for cm in re.finditer(r'<char bbox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)" c="((?:[^"]|&quot;)*)"/>', sm.group(2)):
+                x0, y0, x1, _ = (float(cm.group(k)) for k in range(1, 5))
+                chars.append((x0, y0, x1, size, html.unescape(cm.group(5))))
+        out[p] = chars
+    return out
+
+
+PDFKIT_SWIFT = r"""import Foundation
+import PDFKit
+// stdin: {"file": path, "items": [{"page": 1, "quads": [[x0,y0,...8 numbers], ...]}]}  stdout: ["text", ...]
+let data = FileHandle.standardInput.readDataToEndOfFile()
+let req = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+let doc = PDFDocument(url: URL(fileURLWithPath: req["file"] as! String))
+var out: [String] = []
+for item in req["items"] as! [[String: Any]] {
+    let p = item["page"] as! Int
+    guard let d = doc, p >= 1, p <= d.pageCount, let page = d.page(at: p - 1) else { out.append(""); continue }
+    var parts: [String] = []
+    for q in item["quads"] as! [[Double]] {
+        let xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]]
+        let h = ys.max()! - ys.min()!
+        let r = CGRect(x: xs.min()!, y: ys.min()! + h * 0.2, width: xs.max()! - xs.min()!, height: h * 0.6)
+        if let s = page.selection(for: r)?.string { parts.append(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+    out.append(parts.joined(separator: "\n"))
+}
+FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: out))
+"""
+
+
+def _pdfkit_text(path, found):
+    """macOS only, optional: PDFKit (what Preview uses) puts spaces between words reliably.
+    Compiled once with swiftc into the temp folder; returns one string per highlight, or None."""
+    swiftc = shutil.which("swiftc")
+    if sys.platform != "darwin" or not swiftc or not found:
+        return None
+    tag = hashlib.sha1(PDFKIT_SWIFT.encode()).hexdigest()[:10]
+    exe = os.path.join(tempfile.gettempdir(), f"leon-pdftext-{tag}")
+    try:
+        if not os.path.exists(exe):
+            src = exe + ".swift"
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write(PDFKIT_SWIFT)
+            subprocess.run([swiftc, "-O", "-o", exe, src], capture_output=True, timeout=300, check=True)
+        req = {"file": os.path.abspath(path), "items": [{"page": h["page"], "quads": h["_quads"]} for h in found]}
+        res = subprocess.run([exe], input=json.dumps(req).encode(), capture_output=True, timeout=300)
+        out = json.loads(res.stdout or b"null")
+        return out if isinstance(out, list) and len(out) == len(found) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _merge_text(g, k):
+    """Characters from Ghostscript (keeps ligatures such as 'fi'), word breaks from PDFKit;
+    characters only PDFKit saw (e.g. a hyphen at a line break) are kept too."""
+    G, lig = [], set()
+    for ch in g or "":
+        if ch.isspace():
+            continue
+        n = unicodedata.normalize("NFKC", ch)
+        G += list(n)
+        if len(n) > 1:
+            lig.add(len(G))  # index right after an expanded ligature
+    K, gaps = [], set()
+    for ch in unicodedata.normalize("NFKC", k or ""):
+        if ch.isspace():
+            if K:
+                gaps.add(len(K))
+        else:
+            K.append(ch)
+    if not G:
+        return _dehyphen(k or "")
+    if not K:
+        return _dehyphen(g)
+    sm = difflib.SequenceMatcher(None, K, G, autojunk=False)
+    if sm.ratio() < 0.6:
+        return _dehyphen(k)
+    out = []
+    for op, a0, a1, b0, b1 in sm.get_opcodes():
+        if op == "equal":
+            for t in range(a1 - a0):
+                if t and (a0 + t) in gaps and (b0 + t) not in lig:
+                    out.append(" ")
+                out.append(G[b0 + t])
+        else:
+            glued = any(x in lig for x in range(b0 + 1, b1 + 1))  # a ligature PDFKit could not read
+            if glued and out and out[-1] == " ":
+                out.pop()
+            if a0 in gaps and out and out[-1] != " " and b0 not in lig and not glued:
+                out.append(" ")
+            out += G[b0:b1] if b1 > b0 else K[a0:a1]
+            if glued:
+                continue
+        if a1 in gaps and out and out[-1] != " " and b1 not in lig:
+            out.append(" ")
+    return _dehyphen("".join(out))
+
+
+def _dehyphen(t):
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"(?<=[a-z])- (?=[a-z])", "", t)          # angioinva- sive -> angioinvasive
+    return re.sub(r"(?<=[A-Z0-9])- (?=[a-z])", "-", t)   # VI- associated -> VI-associated
+
+
+def _text_in_quads(chars, quads, height):
+    lines = []
+    for q in quads:
+        xs, ys = q[0::2], q[1::2]
+        qx0, qx1 = min(xs), max(xs)
+        qy0, qy1 = height - max(ys), height - min(ys)  # txtwrite measures y from the top
+        mid = (qy0 + qy1) / 2
+        hits = sorted((c for c in chars if qx0 - 1 <= (c[0] + c[2]) / 2 <= qx1 + 1
+                       and qy0 - 0.4 * c[3] <= c[1] - 0.3 * c[3] <= qy1 + 0.4 * c[3]
+                       and abs(c[1] - 0.3 * c[3] - mid) <= max(qy1 - qy0, c[3])), key=lambda c: c[0])
+        s, last = "", None
+        for c in hits:
+            if last is not None and c[0] - last[2] > 0.2 * c[3] and not s.endswith(" "):
+                s += " "
+            s += c[4]
+            last = c
+        if s.strip():
+            lines.append(s.strip())
+    text = ""
+    for ln in lines:
+        text = text[:-1] + ln if text.endswith("-") else (text + " " + ln if text else ln)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def read_highlights(path, with_text=True):
+    """[{page, kind, color, colour_name, role, text, comment, author}] in reading order, plus a note."""
+    pdf = Pdf(path)
+    found = []
+    for n, page in enumerate(pdf.pages(), 1):
+        annots = pdf.get(page.get("Annots")) or []
+        box = pdf.get(page.get("MediaBox")) or [0, 0, 612, 792]
+        height = float(pdf.get(box[3])) - float(pdf.get(box[1]))
+        for ref in annots:
+            a = pdf.get(ref)
+            if not isinstance(a, dict) or a.get("Subtype") not in MARKUP:
+                continue
+            c = [float(pdf.get(x)) for x in (pdf.get(a.get("C")) or [])]
+            rgb = tuple(c[:3]) if len(c) == 3 else ((1 - c[0],) * 3 if len(c) == 1 else None)
+            qp = [float(pdf.get(x)) for x in (pdf.get(a.get("QuadPoints")) or [])]
+            quads = [qp[k:k + 8] for k in range(0, len(qp) - 7, 8)]
+            if not quads and a.get("Rect"):
+                x0, y0, x1, y1 = (float(pdf.get(x)) for x in pdf.get(a["Rect"]))
+                quads = [[x0, y1, x1, y1, x0, y0, x1, y0]]
+            name, role = classify_color(rgb)
+            top = max((q[1] for q in quads), default=0)
+            left = min((q[0] for q in quads), default=0)
+            found.append({"page": n, "kind": a.get("Subtype"), "color": rgb_hex(rgb) if rgb else None,
+                          "colour_name": name, "role": role, "text": "",
+                          "comment": pdf_text(pdf.get(a.get("Contents"))).strip(),
+                          "author": pdf_text(pdf.get(a.get("T"))).strip(),
+                          "_quads": quads, "_height": height, "_pos": (n, -round(top), left)})
+    note = ""
+    if pdf.encrypted:
+        note = "PDF is encrypted: comments may be unreadable."
+    if with_text and found:
+        gs = _gs_text(path, {h["page"] for h in found})
+        kit = _pdfkit_text(path, found)
+        if gs is None and kit is None:
+            note = (note + " " if note else "") + ("Highlighted text not extracted: install Ghostscript (`gs`) "
+                                                   "to read it. Pages, colours and comments are complete.")
+        for i, h in enumerate(found):
+            g = _text_in_quads(gs.get(h["page"], []), h["_quads"], h["_height"]) if gs is not None else ""
+            h["text"] = _merge_text(g, kit[i] if kit else "")
+    found.sort(key=lambda h: h["_pos"])
+    for h in found:
+        for k in ("_quads", "_height", "_pos"):
+            h.pop(k)
+    return found, note
+
+
+PDFPP_RE = re.compile(r"\[\[([^\]|#\n]+?\.pdf)#([^\]|\n]+)(?:\|([^\]\n]*))?\]\]")
+
+
+def pdfpp_links(text):
+    """Highlights quoted into notes as PDF++ links: [[file.pdf#page=3&selection=...&color=red|label]]."""
+    out = []
+    for m in PDFPP_RE.finditer(text):
+        params = dict(p.split("=", 1) for p in m.group(2).split("&") if "=" in p)
+        if "selection" not in params and "annotation" not in params and "color" not in params:
+            continue
+        col = params.get("color", "")
+        role = next((e["role"] for e in HL_COLORS if e["name"].lower() == col.lower()), None)
+        if role is None and re.fullmatch(r"[0-9a-fA-F]{6}|#[0-9a-fA-F]{6}", col):
+            role = classify_color(hex_rgb(col))[1]
+        line = text[text.rfind("\n", 0, m.start()) + 1:text.find("\n", m.end()) % (len(text) + 1)]
+        quote = re.sub(r"^[>\s]*", "", PDFPP_RE.sub("", line)).strip()
+        out.append({"file": m.group(1), "page": int(params.get("page", 0) or 0), "color": col,
+                    "role": role or "unmapped", "label": m.group(3) or "", "text": quote})
+    return out
+
+
+def skim_notes(path):
+    """Notes from a Skim .skim sidecar (binary plist), best effort."""
+    try:
+        with open(path, "rb") as fh:
+            pl = plistlib.load(fh)
+    except Exception:
+        return []
+    if isinstance(pl, list):  # Skim's plain format: one dict per note
+        out = []
+        for o in pl:
+            if not isinstance(o, dict) or "pageIndex" not in o:
+                continue
+            col = o.get("color")
+            rgb = tuple(float(x) for x in col[:3]) if isinstance(col, list) and len(col) >= 3 else None
+            name, role = classify_color(rgb)
+            out.append({"page": int(o.get("pageIndex", 0)) + 1, "kind": str(o.get("type", "")),
+                        "color": rgb_hex(rgb) if rgb else None, "colour_name": name, "role": role,
+                        "text": str(o.get("contents") or "").strip(), "comment": "",
+                        "author": str(o.get("userName") or "Skim")})
+        return sorted(out, key=lambda h: h["page"])
+    objs = pl.get("$objects", []) if isinstance(pl, dict) else []
+
+    def deref(v):
+        return objs[v.data] if isinstance(v, plistlib.UID) and v.data < len(objs) else v
+    out = []
+    for o in objs:
+        if isinstance(o, dict) and "type" in o and "pageIndex" in o:
+            kind = str(deref(o.get("type")))
+            col = deref(o.get("color"))
+            rgb = None
+            if isinstance(col, dict) and isinstance(col.get("NSRGB"), bytes):
+                parts = col["NSRGB"].rstrip(b"\x00").split()
+                rgb = tuple(float(x) for x in parts[:3]) if len(parts) >= 3 else None
+            name, role = classify_color(rgb)
+            out.append({"page": int(deref(o.get("pageIndex")) or 0) + 1, "kind": kind,
+                        "color": rgb_hex(rgb) if rgb else None, "colour_name": name, "role": role,
+                        "text": str(deref(o.get("contents")) or "").strip(), "comment": "", "author": "Skim"})
+    return sorted(out, key=lambda h: h["page"])
+
+
+def source_note_for(pdf_path):
+    """The source note that owns this PDF: '<folder>/<folder name>.md', else a note in the folder linking to it."""
+    d = os.path.dirname(pdf_path)
+    own = os.path.join(d, os.path.basename(d) + ".md")
+    if os.path.exists(own):
+        return own
+    fn = os.path.basename(pdf_path)
+    for f in sorted(os.listdir(d)):
+        if f.endswith(".md") and fn in read(os.path.join(d, f)):
+            return os.path.join(d, f)
+    return None
+
+
+def render_highlights(pdf_path, hls, note=""):
+    fn = os.path.basename(pdf_path)
+    lines = [HL_START, "## Highlights", "",
+             f"_Generated {datetime.date.today().isoformat()} by `brain.py highlights` from [[{fn}]]: "
+             f"{len(hls)} highlight(s). Re-running replaces only this block._"]
+    if note:
+        lines.append(f"_{note}_")
+    order = [r for r in HL_ROLES] + ["unmapped"]
+    for role in sorted({h["role"] for h in hls}, key=lambda r: order.index(r) if r in order else 99):
+        group = [h for h in hls if h["role"] == role]
+        lines += ["", f"### {role.capitalize()} ({len(group)})"]
+        for h in group:
+            quote = h["text"] or (f"({h['kind'].lower()}, text not extracted)" if h.get("kind") else "")
+            why = f" — {h['comment']}" if h["comment"] and h["comment"] != h["text"] else ""
+            lines.append(f"- “{quote}” [[{fn}#page={h['page']}|p.{h['page']}]]{why}")
+    lines.append(HL_END)
+    return "\n".join(lines) + "\n"
+
+
+def write_highlights(note_path, block):
+    """Replace this note's highlights block, or append one before Backlinks. Never touches other text."""
+    text = read(note_path)
+    if HL_RE.search(text):
+        new = HL_RE.sub(lambda m: block, text, count=1)
+    else:
+        b = find_block(text)
+        head, tail = (text[:b[0]], text[b[0]:]) if b else (text, "")
+        new = head.rstrip("\n") + "\n\n" + block + ("\n" + tail if tail else "")
+    if new != text:
+        write_file(note_path, new)
+        return True
+    return False
+
+
+def interest_map(pages):
+    """How strongly the owner's highlights point at each page: a source counts its own highlights;
+    any page counts highlight quotes that mention its name or an alias."""
+    quotes, interest = [], defaultdict(int)
+    for pg in pages:
+        m = HL_RE.search(pg.body)
+        if m:
+            q = [ln for ln in m.group(0).splitlines() if ln.startswith("- “")]
+            interest[pg.path] += len(q)
+            quotes += [LINK_RE.sub("", ln).lower() for ln in q]  # the page link names the PDF, not the idea
+    if not quotes:
+        return interest
+    for pg in pages:
+        for nm in {pg.name, *aliases_of(pg)}:
+            if len(nm) >= 4:
+                rx = re.compile(r"(?<![\w-])" + re.escape(nm.lower()) + r"(?![\w-])")
+                interest[pg.path] += sum(1 for q in quotes if rx.search(q))
+    return interest
+
+
+def cmd_highlights(target, as_json=False, write=False, top=15):
+    if not target:
+        pages, *_ = load()
+        im = interest_map(pages)
+        rows = sorted(((v, pg) for pg in pages for v in [im.get(pg.path, 0)] if v), key=lambda r: (-r[0], r[1].name))
+        print(f"# interest: pages your highlights point at most ({len(rows)} with any)")
+        for v, pg in rows[:top]:
+            print(f"{v:4d}  {pg.name} ({pg.type or '?'}, {pg.subject or '?'})")
+        return
+    path = target if os.path.isabs(target) else os.path.join(os.getcwd(), target)
+    if not os.path.exists(path):
+        path = os.path.join(ROOT, target)
+    files = []
+    if os.path.isdir(path):
+        for d, dirs, fs in os.walk(path):
+            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            files += [os.path.join(d, f) for f in sorted(fs) if f.lower().endswith((".pdf", ".skim"))]
+    else:
+        files = [path]
+    report, total = [], 0
+    for f in sorted(files):
+        if f.lower().endswith(".skim"):
+            hls, note = skim_notes(f), "Skim sidecar"
+        else:
+            hls, note = read_highlights(f)
+        total += len(hls)
+        entry = {"file": rel(f), "count": len(hls), "by_role": dict(Counter(h["role"] for h in hls)),
+                 "note": note, "highlights": hls}
+        sn = source_note_for(f) if f.lower().endswith(".pdf") else None
+        if sn:
+            linked = pdfpp_links(read(sn))
+            if linked:
+                entry["pdfpp_links"] = linked
+        if write and f.lower().endswith(".pdf") and hls:
+            if sn and is_protected(sn):
+                entry["written"] = "skipped: frozen"
+            elif sn:
+                entry["written"] = rel(sn) if write_highlights(sn, render_highlights(f, hls, note)) else "unchanged"
+            else:
+                entry["written"] = "skipped: no source note in the PDF's folder"
+        report.append(entry)
+    if as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return
+    for e in report:
+        roles = " · ".join(f"{k} {v}" for k, v in sorted(e["by_role"].items(), key=lambda kv: -kv[1]))
+        print(f"\n## {e['file']} — {e['count']} highlight(s)" + (f": {roles}" if roles else ""))
+        if e["note"]:
+            print(f"_{e['note']}_")
+        for h in e["highlights"][:top]:
+            txt = h["text"] or "(no text)"
+            print(f"- p.{h['page']} [{h['role']}/{h['colour_name']}] {txt[:140]}"
+                  + (f"  — {h['comment'][:80]}" if h["comment"] and h["comment"] != h["text"] else ""))
+        if e["count"] > top:
+            print(f"- … {e['count'] - top} more (use --top or --json)")
+        for k in e.get("pdfpp_links", [])[:top]:
+            print(f"- note link p.{k['page']} [{k['role']}/{k['color']}] {k['text'][:120]}")
+        if "written" in e:
+            print(f"→ {e['written']}")
+    print(f"\n# {total} highlight(s) in {len(report)} file(s)" + ("" if write else " — read-only; add --write to file them"))
 
 
 SUBJECT_FOLDERS = ("projects", "concepts", "entities", "sources", "episodes", "syntheses")
@@ -1183,14 +1827,14 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="brain.py", description="Maintain a Leon brain (Obsidian + agent-maintained wiki).")
     ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject",
-                                       "log-usage", "candidates", "survey"])
-    ap.add_argument("name", nargs="?", help="subject name (new-subject) or name/phrase (candidates)")
+                                       "log-usage", "candidates", "survey", "highlights"])
+    ap.add_argument("name", nargs="?", help="subject name (new-subject), name/phrase (candidates), PDF or folder (highlights)")
     ap.add_argument("--gist", default="", help="candidates: one-line description of the new idea")
     ap.add_argument("--pattern", help="candidates: bonus for pages that are instances of this pattern")
     ap.add_argument("--root", help="folder that contains _brain/ (default: inferred from this file)")
     ap.add_argument("--vault", help="Obsidian vault root for link resolution (default: auto-detect .obsidian/)")
     ap.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
-    ap.add_argument("--write", action="store_true", help="suggest: write candidates into bridges.md")
+    ap.add_argument("--write", action="store_true", help="suggest: write candidates into bridges.md; highlights: file them into the source note")
     ap.add_argument("--top", type=int, help="suggest (default 15) / candidates (default 8): rows to show")
     ap.add_argument("--csv", metavar="DIR", help="stats: also export usage.csv and snapshots.csv to DIR")
     ap.add_argument("--pages-table", action="store_true", help="stats: page counts by subject/type/status instead")
@@ -1206,7 +1850,8 @@ def main(argv=None):
     g.add_argument("--actual-in", type=int, help="real input tokens, only if the agent knows them")
     g.add_argument("--actual-out", type=int, help="real output tokens, only if the agent knows them")
     g.add_argument("--notes", default="")
-    g.add_argument("--json", help="all of the above as one JSON object instead of flags")
+    g.add_argument("--json", nargs="?", const="", default=None,
+                   help="log-usage: all of the above as one JSON object; highlights: print JSON (no value)")
     a = ap.parse_args(argv)
     configure(a.root, a.vault, a.dry_run)
     if a.command == "reindex":
@@ -1222,6 +1867,10 @@ def main(argv=None):
     elif a.command == "suggest":
         cmd_suggest(write=a.write, top=a.top or 15)
         log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top or 15} candidates")
+    elif a.command == "highlights":
+        cmd_highlights(a.name, as_json=a.json is not None, write=a.write, top=a.top or 15)
+        if a.name and a.write:
+            log_usage("ingest", agent="brain.py", tool_run=True, summary="file PDF highlights")
     elif a.command == "survey":
         cmd_survey(a.top or 10)
     elif a.command == "candidates":
