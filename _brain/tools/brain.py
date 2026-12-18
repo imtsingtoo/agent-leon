@@ -565,9 +565,12 @@ class Tfidf:
 
 
 def name_sim(q, pg):
+    """Best difflib ratio against the page name and aliases, rescaled so unrelated short names
+    (raw ratio ~0.3-0.5 by chance) score 0 and only real resemblance (typos, plurals) counts."""
     import difflib
     q = q.lower().strip()
-    return max(difflib.SequenceMatcher(None, q, n.lower()).ratio() for n in [pg.name] + aliases_of(pg))
+    raw = max(difflib.SequenceMatcher(None, q, n.lower()).ratio() for n in [pg.name] + aliases_of(pg))
+    return max(0.0, (raw - 0.5) / 0.5)
 
 
 def fm_link_targets(pg, key):
@@ -647,7 +650,7 @@ def neighbours(pages, names, aliases, by_path):
     return nbr
 
 
-def near_duplicates(threshold=0.55):
+def near_duplicates(threshold=0.5):
     pages, names, aliases, by_path, inbound, broken = graph()
     nbr = neighbours(pages, names, aliases, by_path)
     elig, tf = similarity_space(pages)
@@ -659,7 +662,7 @@ def near_duplicates(threshold=0.55):
                 continue
             ns, lx = name_sim(a.name, b), Tfidf.cos(tf.vecs[a.path], tf.vecs[b.path])
             sc = 0.5 * ns + 0.5 * lx
-            if sc >= threshold and (ns >= 0.6 or lx >= 0.5):
+            if sc >= threshold and (ns >= 0.5 or lx >= 0.5):
                 out.append((a, b, sc, ns, lx))
     return sorted(out, key=lambda x: -x[2])
 

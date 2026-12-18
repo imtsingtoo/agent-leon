@@ -156,6 +156,8 @@ vault/
 | `log-usage …` | record a query or ingest |
 | `new-subject NAME` | create a subject folder and hub |
 
+New here? [docs/ONBOARDING.md](docs/ONBOARDING.md) goes from setup to a first cross-subject idea in 15 minutes.
+
 All commands accept `--root`, `--vault` and `--dry-run`. Python 3.9+, stdlib only. A demo vault is in `example/`.
 
 ## License
