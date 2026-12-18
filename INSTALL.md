@@ -2,15 +2,15 @@
 
 You are an AI agent. The user asked you to install Leon and onboard them. Follow these steps in order. Speak plainly: the user should never need to run or understand a command below.
 
-**Rules for the whole install:** nothing leaves this machine, and you never push anything · delete nothing (move it to `_to_delete/` and list it) · move files, never rename them · never edit text the user wrote (add frontmatter and appended sections only) · never touch a file the user freezes · at every **STOP**, wait for the user's yes.
+**Rules for the whole install:** nothing leaves this machine, and you never push anything · delete nothing (move it to `_to_delete/` and list it) · move files, never rename them · never edit text the user wrote (add frontmatter and appended sections only) · never touch a file the user freezes · change nothing outside `VAULT`: never create, edit or overwrite global agent files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, IDE-wide rules) · at every **STOP**, wait for the user's yes.
 
 ## 1. Locate
 
-1. Ask: *"New vault, or an existing notes folder? Where is it?"* Default to the current folder. Call it `VAULT`.
+1. Ask: *"New vault, or an existing notes folder? Where is it?"* Default to the current folder. Call it `VAULT`. If `VAULT` is the home folder or contains global config folders (`.claude`, `.codex`, `.gemini`, `.config`), **STOP** and ask for a narrower folder.
 2. If `VAULT/_brain/BRAIN.md` exists, Leon is already installed. **STOP** and offer an update instead: copy only `_brain/tools/brain.py` and `_brain/templates/` from a fresh copy, and keep everything else.
 3. Get Leon into a temporary folder `LEON`, outside the vault:
    ```bash
-   LEON="${TMPDIR:-/tmp}/leon" && git clone --depth 1 https://github.com/<you>/leon "$LEON"
+   LEON="${TMPDIR:-/tmp}/leon" && git clone --depth 1 https://github.com/imtsingtoo/agent-leon.git "$LEON"
    ```
    If git is unavailable, download the repository zip and unpack it there.
 
@@ -44,7 +44,7 @@ If rsync is missing, copy `_brain/` and skip its `metrics/` folder.
 
 1. Write the interview answers into `_brain/config.json`: `owner`, `frozen_files`, `frozen_dirs`.
 2. If anything is frozen, record its checksums: `shasum -a 256 <files> > _brain/frozen.sha`.
-3. Append these two lines to the vault's agent instructions file (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`). Create `AGENTS.md` if none exists. Never overwrite, and tell the user which file you changed.
+3. Append these two lines to an agent instructions file **inside `VAULT`**: `VAULT/AGENTS.md`, `VAULT/CLAUDE.md` or `VAULT/GEMINI.md`, whichever exists (append, never overwrite). If none exists, create `VAULT/AGENTS.md`. Never touch a global file. If the user asks for Leon everywhere, show them the exact file and lines, and append only after their yes.
    ```markdown
    Before working in this vault, read `_brain/BRAIN.md` and follow its Session start steps.
    Call the knowledge base "Leon".
@@ -74,7 +74,7 @@ Write `_brain/self/communication profile.md` from answer 4 and from how the user
 
 Tell the user, in a few lines:
 
-1. What you did: subjects, files moved, pages added, lint before → after, where the backup is.
+1. What you did: subjects, files moved, pages added, lint before → after, where the backup is, and which file got the two pointer lines (e.g. "I added 2 lines to `VAULT/AGENTS.md`; nothing global was touched").
 2. Five things they can say from now on, each with an example from their own notes:
 
 | Say | Leon does |

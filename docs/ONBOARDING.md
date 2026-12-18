@@ -1,6 +1,6 @@
 # Onboarding: from zero to your first interpolation
 
-> **Most people don't need this page.** Tell your agent *"Install Leon from https://github.com/&lt;you&gt;/leon and onboard me. Follow INSTALL.md."* (see the [README](../README.md)). This is the manual, under-the-hood version of the same steps.
+> **Most people don't need this page.** Tell your agent *"Install Leon from https://github.com/imtsingtoo/agent-leon and onboard me. Follow INSTALL.md."* (see the [README](../README.md)). This is the manual, under-the-hood version of the same steps.
 
 For researchers juggling several projects, in one domain or many. About 15 minutes. Starting fresh? Follow §3 and §5. Have existing notes? Follow §3 and §4. All examples are fictional.
 
@@ -59,7 +59,7 @@ Edit `_brain/config.json`:
 | `frozen_files` / `frozen_dirs` | anything the agent must never touch (e.g. `work/board.md`, `board_notes`) |
 | `stale_days` | how old `last_reviewed` may get before lint flags it |
 
-Add this to your agent's instructions file (`AGENTS.md`, `CLAUDE.md`, …) at the vault root:
+Append this to an instructions file inside the vault (`AGENTS.md`, `CLAUDE.md`, …), not to a global one such as `~/.claude/CLAUDE.md`:
 
 ```markdown
 Before working in this vault, read `_brain/BRAIN.md` and follow its Session start steps.

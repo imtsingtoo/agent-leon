@@ -8,10 +8,9 @@ Leon turns a folder of markdown notes (an Obsidian vault, or any folder) into a 
 
 ## Install
 
-<!-- On publish, replace <you> with the GitHub owner. -->
 Open your agent in your notes folder (or an empty one) and say:
 
-> **Install Leon from https://github.com/&lt;you&gt;/leon and onboard me. Follow INSTALL.md.**
+> **Install Leon from https://github.com/imtsingtoo/agent-leon and onboard me. Follow INSTALL.md.**
 
 | Agent | How |
 |---|---|
@@ -101,7 +100,7 @@ The full design (architecture, operations, measurement, limitations) is in [docs
 
 ## Updating
 
-Say: **"Update Leon from https://github.com/&lt;you&gt;/leon."** The agent replaces only the tool and templates; your notes, settings and memory stay as they are.
+Say: **"Update Leon from https://github.com/imtsingtoo/agent-leon."** The agent replaces only the tool and templates; your notes, settings and memory stay as they are.
 
 ## Contributing
 
