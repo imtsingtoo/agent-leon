@@ -1,0 +1,900 @@
+#!/usr/bin/env python3
+"""brain.py - maintenance tool for a Leon brain (python3 stdlib only, no dependencies).
+
+Usage (run from anywhere; add --dry-run to any command to write nothing):
+    python3 _brain/tools/brain.py reindex   # rebuild Backlinks blocks + regenerate index.md
+    python3 _brain/tools/brain.py lint      # report orphans, broken links, stale/seed pages, duplicates
+    python3 _brain/tools/brain.py links     # list every broken link (used for before/after baselines)
+    python3 _brain/tools/brain.py suggest   # candidate cross-subject links (--write puts them in bridges.md)
+    python3 _brain/tools/brain.py new-subject "NAME"   # scaffold a subject folder + hub
+    python3 _brain/tools/brain.py stats     # usage metrics + graph growth (--csv DIR to export, --pages-table for counts)
+    python3 _brain/tools/brain.py log-usage --op query --pages "A;B" --summary "..."   # record one operation
+    Options: --root DIR (folder containing _brain/), --vault DIR (Obsidian vault root), --dry-run
+
+Rules it follows (see _brain/BRAIN.md):
+  * Links are Obsidian [[wikilinks]], resolved like Obsidian: vault-wide, case-insensitive,
+    [[folder/name]] by path suffix. Aliases are NOT followed (Obsidian doesn't either).
+  * It NEVER writes to frozen files/folders listed in _brain/config.json (e.g. a task board).
+  * It only touches the region between <!-- backlinks:start --> and <!-- backlinks:end -->
+    at the end of a page, and the region between <!-- index:start --> / <!-- index:end --> in index.md.
+"""
+import json
+import os
+import re
+import sys
+import datetime
+from collections import defaultdict
+
+DEFAULT_CONFIG = {
+    "owner": "owner",            # value of `author:` on pages the human wrote
+    "frozen_files": [],          # paths relative to the brain root that are never written (e.g. "work/board.md")
+    "frozen_dirs": [],           # folder names whose files are never written (e.g. "board_notes")
+    "skip_dirs": ["templates", "Templates", "_to_delete", "inbox"],
+    "stale_days": 90,
+    "frozen_label": "frozen",    # heading used for frozen pages in index.md
+}
+
+# Set by configure(); module-level so helpers stay short.
+ROOT = BRAIN = INDEX = VAULT = None
+CFG, OWNER, PROTECTED_FILES, PROTECTED_DIRS, SKIP_DIRS, STALE_DAYS = {}, "owner", set(), (), (), 90
+DRY_RUN = False
+
+
+def configure(root=None, vault=None, dry_run=False):
+    """Point the tool at a brain. root = folder that contains _brain/ (default: two levels above
+    this file). vault = Obsidian vault root used for link resolution (default: the nearest folder
+    at or above root that has .obsidian/, else root)."""
+    global ROOT, BRAIN, INDEX, VAULT, CFG, OWNER, PROTECTED_FILES, PROTECTED_DIRS, SKIP_DIRS, STALE_DAYS, DRY_RUN
+    ROOT = os.path.abspath(root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    BRAIN = os.path.join(ROOT, "_brain")
+    INDEX = os.path.join(BRAIN, "index.md")
+    CFG = dict(DEFAULT_CONFIG)
+    cfg_path = os.path.join(BRAIN, "config.json")
+    if os.path.exists(cfg_path):
+        with open(cfg_path, encoding="utf-8") as fh:
+            CFG.update(json.load(fh))
+    OWNER = CFG["owner"]
+    PROTECTED_FILES = {os.path.normpath(p) for p in CFG["frozen_files"]}
+    PROTECTED_DIRS = tuple(CFG["frozen_dirs"])
+    SKIP_DIRS = tuple(CFG["skip_dirs"])
+    STALE_DAYS = int(CFG["stale_days"])
+    VAULT = os.path.abspath(vault) if vault else find_vault(ROOT)
+    DRY_RUN = dry_run
+
+
+def find_vault(root):
+    d = root
+    while True:
+        if os.path.isdir(os.path.join(d, ".obsidian")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return root
+        d = parent
+
+
+def write_file(path, text):
+    """Single write path: honours --dry-run and never touches frozen files."""
+    if is_protected(path):
+        raise RuntimeError(f"refusing to write frozen file {rel(path)}")
+    if DRY_RUN:
+        print(f"[dry-run] would write {rel(path)}")
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+BRAIN_TYPES = ("self", "hub", "concept", "entity", "source", "episode", "synthesis",
+               "note", "moc", "project", "schema", "log", "index")
+NO_BACKLINK_FILES = {"index.md", "log.md"}  # inside _brain/
+
+BL_START, BL_END = "<!-- backlinks:start -->", "<!-- backlinks:end -->"
+IX_START, IX_END = "<!-- index:start -->", "<!-- index:end -->"
+LINK_RE = re.compile(r"!?\[\[([^\]\n]+?)\]\]")
+FENCE_RE = re.compile(r"```.*?```", re.S)
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+
+
+# ---------------------------------------------------------------- helpers
+def rel(p):
+    return os.path.relpath(p, ROOT)
+
+
+def is_protected(path):
+    r = rel(path)
+    return r in PROTECTED_FILES or any(part in PROTECTED_DIRS for part in r.split(os.sep))
+
+
+def is_skipped(path):
+    return any(part in SKIP_DIRS for part in rel(path).split(os.sep))
+
+
+def walk_files():
+    for d, dirs, files in os.walk(ROOT):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        for f in files:
+            if f.startswith("."):
+                continue
+            yield os.path.join(d, f)
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def split_frontmatter(text):
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            nl = text.find("\n", end + 4)
+            nl = len(text) if nl == -1 else nl + 1
+            return text[4:end], text[nl:]
+    return "", text
+
+
+def parse_frontmatter(fm):
+    """Tiny YAML subset: `key: value`, `key:` followed by `  - item` lists."""
+    data, key = {}, None
+    for line in fm.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if m and not line.startswith(" "):
+            key, val = m.group(1), m.group(2).strip()
+            if val in ("", "[]"):
+                data[key] = []
+            else:
+                data[key] = val.strip("\"'")
+        elif key and line.lstrip().startswith("- "):
+            if not isinstance(data.get(key), list):
+                data[key] = [] if data.get(key) in (None, "") else [data[key]]
+            data[key].append(line.lstrip()[2:].strip().strip("\"'"))
+    return data
+
+
+BL_START_RE = re.compile(r"^" + re.escape(BL_START) + r"[ \t]*$", re.M)
+BL_END_RE = re.compile(r"^" + re.escape(BL_END) + r"[ \t]*$", re.M)
+
+
+def find_block(text):
+    """(start, end) of the generated Backlinks block: markers must sit on their own lines;
+    the LAST start marker wins, so prose that merely mentions the markers is never touched."""
+    starts = list(BL_START_RE.finditer(text))
+    if not starts:
+        return None
+    i = starts[-1].start()
+    m = BL_END_RE.search(text, i)
+    return i, (m.end() if m else len(text))
+
+
+CAND_START, CAND_END = "<!-- candidates:start -->", "<!-- candidates:end -->"
+CAND_RE = re.compile(r"^" + re.escape(CAND_START) + r"[ \t]*$.*?^" + re.escape(CAND_END) + r"[ \t]*$", re.M | re.S)
+
+
+def strip_generated(body):
+    """Drop generated regions (Backlinks block, bridge candidates) so they never feed the graph."""
+    b = find_block(body)
+    body = body[:b[0]] if b else body
+    return CAND_RE.sub("", body)
+
+
+def extract_links(text):
+    text = FENCE_RE.sub("", text)
+    text = INLINE_CODE_RE.sub("", text)
+    out = []
+    for m in LINK_RE.finditer(text):
+        target = m.group(1).split("|")[0].split("#")[0].strip().rstrip("\\").strip()
+        if target:
+            out.append(target)
+    return out
+
+
+class Page:
+    def __init__(self, path):
+        self.path = path
+        self.name = os.path.basename(path)[:-3]
+        text = read(path)
+        fm, body = split_frontmatter(text)
+        self.fm = parse_frontmatter(fm)
+        self.body = body
+        content = fm + "\n" + strip_generated(body)
+        self.links = extract_links(content)
+
+    @property
+    def type(self):
+        return self.fm.get("type", "") if isinstance(self.fm.get("type"), str) else ""
+
+    @property
+    def subject(self):
+        s = self.fm.get("subject")
+        if isinstance(s, str) and s:
+            return s
+        top = rel(self.path).split(os.sep)[0]
+        return top if top != os.path.basename(self.path) else "_root"
+
+    def gist(self):
+        g = self.fm.get("gist")
+        if isinstance(g, str) and g:
+            return g
+        for line in strip_generated(self.body).splitlines():
+            s = line.strip()
+            if not s or s.startswith(("#", ">", "---", "|", "!", "<!--", "```", "==⚠")):
+                continue
+            s = re.sub(r"[*_`]|==", "", s).lstrip("-• ").strip()
+            s = LINK_RE.sub(lambda m: m.group(1).split("|")[-1], s)
+            if len(s) > 20:
+                return (s[:117] + "...") if len(s) > 120 else s
+        return ""
+
+
+def walk_vault():
+    for d, dirs, files in os.walk(VAULT):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        for f in files:
+            if not f.startswith("."):
+                yield os.path.join(d, f)
+
+
+def name_keys(path):
+    """Keys Obsidian matches a link against: basename without .md (and with it), lower-cased."""
+    base = os.path.basename(path)
+    keys = {base.lower()}
+    if base.endswith(".md"):
+        keys.add(base[:-3].lower())
+    return keys
+
+
+def load():
+    pages = []
+    all_names = defaultdict(list)  # lower-cased name -> paths, across the WHOLE vault
+    for p in walk_vault():
+        for k in name_keys(p):
+            all_names[k].append(p)
+    for p in walk_files():
+        if p.endswith(".md") and not p.endswith(".excalidraw.md"):
+            pages.append(Page(p))
+    aliases = {}
+    for pg in pages:
+        al = pg.fm.get("aliases")
+        for a in (al if isinstance(al, list) else [al] if al else []):
+            aliases.setdefault(a.lower(), pg.path)
+    return pages, all_names, aliases
+
+
+def resolve(target, all_names, aliases, ambiguous=None):
+    """Resolve like Obsidian: case-insensitive; [[a/b/note]] matches by path suffix;
+    a bare name matching several vault files is ambiguous (prefer the one inside the brain root)."""
+    t = target.strip().lower()
+    if "/" in t:
+        tt = t if os.path.splitext(t)[1] else t + ".md"
+        for p in all_names.get(os.path.basename(tt), []):
+            if os.path.relpath(p, VAULT).lower().endswith(tt):
+                return p
+        return None
+    cands = all_names.get(t, [])
+    if not cands:
+        # Obsidian does NOT follow [[alias]] to a file: the caller reports these as broken.
+        return None
+    if len(cands) > 1 and ambiguous is not None:
+        ambiguous.append((target, cands))
+    inside = [p for p in cands if p.startswith(ROOT + os.sep)]
+    return (inside or cands)[0]
+
+
+def scanned(pg):
+    return not is_skipped(pg.path)
+
+
+# ---------------------------------------------------------------- commands
+def graph():
+    pages, names, aliases = load()
+    by_path = {pg.path: pg for pg in pages}
+    inbound, broken = defaultdict(set), []
+    graph.ambiguous = []
+    for pg in pages:
+        if not scanned(pg):
+            continue
+        for t in pg.links:
+            amb = []
+            r = resolve(t, names, aliases, amb)
+            for a in amb:
+                graph.ambiguous.append((rel(pg.path), a[0], a[1]))
+            if r is None:
+                via = aliases.get(os.path.basename(t).lower())
+                broken.append((rel(pg.path), t, f" (alias only -> {rel(via)})" if via else ""))
+                if via and via != pg.path:
+                    inbound[via].add(pg.path)
+            elif r != pg.path:
+                inbound[r].add(pg.path)
+    return pages, names, aliases, by_path, inbound, broken
+
+
+def cmd_links():
+    _, _, _, _, _, broken = graph()
+    for src, t, note in sorted(set(broken)):
+        print(f"{src}\t[[{t}]]{note}")
+    print(f"# {len(set(broken))} broken links", file=sys.stderr)
+
+
+def writable(pg):
+    if is_protected(pg.path) or is_skipped(pg.path):
+        return False
+    if rel(pg.path).startswith("_brain" + os.sep) and os.path.basename(pg.path) in NO_BACKLINK_FILES:
+        return False
+    return pg.type in BRAIN_TYPES
+
+
+def wikilink(path, names):
+    """[[name]], or a vault-path link when the bare name is ambiguous vault-wide."""
+    name = os.path.basename(path)[:-3]
+    md = {p for p in names.get(name.lower(), []) if p.endswith(".md")}
+    if len(md) > 1:
+        return f"[[{os.path.relpath(path, VAULT)[:-3]}|{name}]]"
+    return f"[[{name}]]"
+
+
+def render_backlinks(pg, inbound, by_path, names):
+    srcs = sorted(inbound.get(pg.path, ()), key=lambda p: os.path.basename(p).lower())
+    lines = [BL_START, "## Backlinks", "",
+             "_Auto-generated by `_brain/tools/brain.py reindex`. Do not edit by hand._", ""]
+    if srcs:
+        for s in srcs:
+            src = by_path.get(s)
+            sub = src.subject if src else ""
+            lines.append(f"- {wikilink(s, names)}" + (f" ({sub})" if sub else ""))
+    else:
+        lines.append("- _(nothing links here yet)_")
+    lines.append(BL_END)
+    return "\n".join(lines) + "\n"
+
+
+def cmd_reindex():
+    # Index first: it links every page, so backlinks computed afterwards are final in one pass.
+    pages, names, _ = load()
+    write_index(pages, names)
+    pages, names, aliases, by_path, inbound, broken = graph()
+    changed = 0
+    for pg in pages:
+        if not writable(pg):
+            continue
+        text = read(pg.path)
+        block = render_backlinks(pg, inbound, by_path, names)
+        b = find_block(text)
+        if b:
+            i, j = b
+            new = text[:i] + block.rstrip("\n") + text[j:]
+            if not new.endswith("\n"):
+                new += "\n"
+        else:
+            new = text.rstrip("\n") + "\n\n" + block
+        if new != text:
+            write_file(pg.path, new)
+            changed += 1
+    write_index(pages, names)
+    cmd_suggest(write=True)
+    if not DRY_RUN:
+        _append_jsonl("snapshots.jsonl", snapshot_record())
+    print(f"reindex: backlinks updated on {changed} page(s); index rebuilt; "
+          f"{len(set(broken))} broken link(s) remain")
+
+
+TYPE_ORDER = ["hub", "project", "concept", "entity", "source", "episode", "synthesis", "note", "moc"]
+
+
+def write_index(pages, names):
+    groups = defaultdict(lambda: defaultdict(list))
+    for pg in pages:
+        if is_skipped(pg.path) or rel(pg.path).startswith("_brain" + os.sep):
+            continue
+        t = pg.type or (CFG["frozen_label"] if is_protected(pg.path) else "untyped")
+        groups[pg.subject][t].append(pg)
+    out = [IX_START, ""]
+    out.append(f"_Generated {datetime.date.today().isoformat()} by `brain.py reindex` "
+               f"from page frontmatter. Edit the pages, not this list._")
+    for subj in sorted(groups, key=lambda s: (s == "_root", s.lower())):
+        out += ["", f"## {subj}"]
+        types = groups[subj]
+        for t in sorted(types, key=lambda x: (TYPE_ORDER.index(x) if x in TYPE_ORDER else 99, x)):
+            out += ["", f"### {t}"]
+            for pg in sorted(types[t], key=lambda p: p.name.lower()):
+                st = pg.fm.get("status")
+                st = f" `{st}`" if isinstance(st, str) and st else ""
+                g = pg.gist()
+                out.append(f"- {wikilink(pg.path, names)}{st}" + (f" — {g}" if g else ""))
+    out += ["", IX_END]
+    block = "\n".join(out)
+    text = read(INDEX) if os.path.exists(INDEX) else "# Index\n\n"
+    i, j = text.find(IX_START), text.find(IX_END)
+    if i != -1 and j != -1:
+        text = text[:i] + block + text[j + len(IX_END):]
+    else:
+        text = text.rstrip("\n") + "\n\n" + block + "\n"
+    if not os.path.exists(INDEX) or read(INDEX) != text:
+        write_file(INDEX, text)
+
+
+def cmd_lint():
+    pages, names, aliases, by_path, inbound, broken = graph()
+    today = datetime.date.today()
+    orphans, stale, seeds, untyped, noauthor = [], [], [], [], []
+    for pg in pages:
+        if is_skipped(pg.path) or rel(pg.path).startswith("_brain" + os.sep) or is_protected(pg.path):
+            continue
+        if pg.type != "hub" and not inbound.get(pg.path):
+            orphans.append(rel(pg.path))
+        if not pg.type:
+            untyped.append(rel(pg.path))
+        elif pg.fm.get("author") not in (OWNER, "assistant"):
+            noauthor.append(rel(pg.path))
+        if pg.fm.get("status") == "seed":
+            seeds.append(rel(pg.path))
+        lr = pg.fm.get("last_reviewed")
+        if isinstance(lr, str):
+            try:
+                d = datetime.date.fromisoformat(lr[:10])
+                if (today - d).days > STALE_DAYS:
+                    stale.append(f"{rel(pg.path)} (last_reviewed {lr})")
+            except ValueError:
+                stale.append(f"{rel(pg.path)} (bad date {lr!r})")
+    dups = {}
+    for n, ps in names.items():
+        md = sorted({p for p in ps if p.endswith(".md")})
+        if not n.endswith(".md") and len(md) > 1 and any(p.startswith(ROOT + os.sep) for p in md):
+            dups[n] = md
+    ambiguous = sorted({f"{s} -> [[{t}]] matches " + ", ".join(os.path.relpath(p, VAULT) for p in c)
+                        for s, t, c in graph.ambiguous})
+
+    corr = []
+    for pg in pages:
+        if os.path.basename(pg.path) == "corrections log.md":
+            body = FENCE_RE.sub("", strip_generated(pg.body))
+            for m in re.finditer(r"^### (C-\d+.*?)$(.*?)(?=^### |\Z)", body, re.M | re.S):
+                title, entry = m.group(1).strip(), m.group(2)
+                for field in ("Rule", "Scope"):
+                    f = re.search(r"\*\*" + field + r":\*\*[ \t]*(\S.*)", entry)
+                    if not f:
+                        corr.append(f"{title}: missing {field}")
+
+    def section(title, items):
+        print(f"\n## {title} ({len(items)})")
+        for it in items:
+            print(f"- {it}")
+
+    print(f"# brain lint — {today.isoformat()} — {len(pages)} markdown pages")
+    section("Broken links", sorted({f"{s} -> [[{t}]]{n}" for s, t, n in broken}))
+    section("Orphans (no inbound links)", sorted(orphans))
+    section("Duplicate names vault-wide (case-insensitive; make bare [[links]] ambiguous)",
+            [f"{n}: " + ", ".join(os.path.relpath(p, VAULT) for p in ps) for n, ps in sorted(dups.items())])
+    section("Ambiguous links (use a path link like [[<folder>/<name>|<name>]])", ambiguous)
+    section(f"Stale (last_reviewed > {STALE_DAYS} days)", sorted(stale))
+    section("Seed pages (need growing)", sorted(seeds))
+    section("Corrections log entries missing Rule or Scope", corr)
+    section(f"Pages missing `author: {OWNER}|assistant`", sorted(noauthor))
+    section("Untyped pages (no `type:` frontmatter)", sorted(untyped))
+
+
+# ---------------------------------------------------------------- suggest (interpolation)
+GENERIC_TYPES = ("hub", "schema", "self", "index", "log")
+GLOBAL_SUBJECTS = ("global", "_root", "_brain")
+
+
+def candidates(top=15):
+    """Candidate cross-subject connections that are not linked yet.
+    Score = Adamic-Adar over shared neighbours (a shared rare neighbour counts more than a
+    popular one) + 1.0 per unlinked mention of the other page's name in the body."""
+    import math
+    pages, names, aliases, by_path, inbound, broken = graph()
+    nbr = defaultdict(set)
+    for pg in pages:
+        if not scanned(pg):
+            continue
+        for t in pg.links:
+            r = resolve(t, names, aliases)
+            if r and r != pg.path and r in by_path:
+                nbr[pg.path].add(r)
+                nbr[r].add(pg.path)
+
+    elig = [pg for pg in pages
+            if scanned(pg) and pg.type not in GENERIC_TYPES and pg.subject not in GLOBAL_SUBJECTS]
+    hubs = {pg.path for pg in pages if pg.type in GENERIC_TYPES or pg.subject in GLOBAL_SUBJECTS}
+    scores, why = defaultdict(float), defaultdict(list)
+    for i, a in enumerate(elig):
+        for b in elig[i + 1:]:
+            if a.subject == b.subject or b.path in nbr[a.path]:
+                continue
+            shared = (nbr[a.path] & nbr[b.path]) - hubs
+            if len(shared) >= 2:
+                key = tuple(sorted((a.path, b.path)))
+                scores[key] += sum(1 / math.log(len(nbr[x]) + 1.5) for x in shared)
+                why[key].append("shared: " + ", ".join(sorted(by_path[x].name for x in shared)[:4]))
+    bodies = {pg.path: FENCE_RE.sub("", strip_generated(pg.body)) for pg in elig}
+    for a in elig:
+        for b in elig:
+            if a is b or a.subject == b.subject or b.path in nbr[a.path] or len(b.name) < 4:
+                continue
+            if re.search(r"(?<![\w-])" + re.escape(b.name) + r"(?![\w-])", bodies[a.path], re.I):
+                key = tuple(sorted((a.path, b.path)))
+                scores[key] += 1.0
+                why[key].append(f"'{b.name}' mentioned in {a.name} without a link")
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:top]
+    return [(by_path[x], by_path[y], sc, "; ".join(why[(x, y)])) for (x, y), sc in ranked]
+
+
+def render_candidates(cands, names):
+    lines = [CAND_START, "",
+             f"_Generated {datetime.date.today().isoformat()} by `brain.py suggest`. Unreviewed: "
+             "confirm a candidate by adding a real link or a bridge line above; ignore the rest._", ""]
+    if not cands:
+        lines.append("- _(no candidates right now)_")
+    for a, b, sc, why in cands:
+        lines.append(f"- {wikilink(a.path, names)} ({a.subject}) ↔ {wikilink(b.path, names)} ({b.subject}) "
+                     f"— score {sc:.2f} — {why}")
+    lines += ["", CAND_END]
+    return "\n".join(lines)
+
+
+def cmd_suggest(write=False, top=15):
+    cands = candidates(top)
+    _, names, *_ = load()
+    if not write:
+        for a, b, sc, why in cands:
+            print(f"{sc:5.2f}  {a.name} ({a.subject})  <->  {b.name} ({b.subject})  | {why}")
+        return
+    path = os.path.join(BRAIN, "bridges.md")
+    text = read(path)
+    block = render_candidates(cands, names)
+    m = re.search(r"^" + re.escape(CAND_START) + r".*?^" + re.escape(CAND_END) + r"[ \t]*$", text, re.M | re.S)
+    if m:
+        new = text[:m.start()] + block + text[m.end():]
+    else:
+        b = find_block(text)
+        head, tail = (text[:b[0]], text[b[0]:]) if b else (text, "")
+        new = head.rstrip("\n") + "\n\n## Candidates (unreviewed)\n\n" + block + "\n\n" + tail
+    if new != text:
+        write_file(path, new)
+    print(f"suggest: {len(cands)} candidate(s) written to bridges.md")
+
+
+SUBJECT_FOLDERS = ("projects", "concepts", "entities", "sources", "episodes", "syntheses")
+
+
+def cmd_new_subject(name):
+    """Scaffold a subject: typed folders + '<name> hub.md' from the hub template."""
+    d = os.path.join(ROOT, name)
+    hub = os.path.join(d, f"{name} hub.md")
+    for f in SUBJECT_FOLDERS if not DRY_RUN else ():
+        os.makedirs(os.path.join(d, f), exist_ok=True)
+    if os.path.exists(hub):
+        print(f"exists: {rel(hub)}")
+        return
+    today = datetime.date.today().isoformat()
+    if DRY_RUN:
+        print(f"[dry-run] would create {name}/ and {rel(hub)}")
+        return
+    with open(hub, "w", encoding="utf-8") as fh:
+        fh.write(f"""---
+type: hub
+subject: {name}
+author: assistant
+status: growing
+confidence: high
+gist: "Hub for {name}."
+related:
+  - "[[index]]"
+  - "[[BRAIN]]"
+  - "[[bridges]]"
+created: {today}
+updated: {today}
+last_reviewed: {today}
+---
+# {name} hub
+
+## Projects
+
+## Concepts
+
+## Entities
+
+## Sources
+
+## Episodes
+
+## Syntheses
+
+## Bridges
+""")
+    print(f"created subject {name}/ with {', '.join(SUBJECT_FOLDERS)} and {rel(hub)}")
+
+
+# ---------------------------------------------------------------- metrics (evidence for the design)
+# usage.jsonl: one line per operation. snapshots.jsonl: one line per reindex (graph growth).
+# Token figures are ESTIMATES: characters / 4. Real counts go in actual_*_tokens when an agent
+# knows them; otherwise they stay null. Never invent them.
+TYPED = ("supports", "contradicts", "part-of", "used-in", "prerequisite-for", "borrows-from", "outputs")
+OPS = ("ingest", "query", "reindex", "lint", "suggest", "capture", "new-project")
+USAGE_FIELDS = ["ts", "operation", "agent", "summary", "pages_read", "pages_written", "est_tokens_read",
+                "est_tokens_vault", "est_tokens_saved", "hops", "subjects_touched", "cross_subject",
+                "new_links", "duration_s", "actual_input_tokens", "actual_output_tokens", "notes", "example"]
+GLOBALISH = ("global", "_root", "_brain")
+
+
+def est_tokens(text):
+    """Rough token estimate: ~4 characters per token for English prose and markdown."""
+    return (len(text) + 3) // 4
+
+
+def metrics_dir():
+    return os.path.join(BRAIN, "metrics")
+
+
+def _append_jsonl(name, obj):
+    if DRY_RUN:
+        return
+    os.makedirs(metrics_dir(), exist_ok=True)
+    with open(os.path.join(metrics_dir(), name), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def _read_jsonl(name):
+    path = os.path.join(metrics_dir(), name)
+    out = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+    return out
+
+
+def vault_tokens(pages=None):
+    """The 'read everything' baseline: estimated tokens of every brain page."""
+    pages = pages if pages is not None else load()[0]
+    return est_tokens("".join(read(pg.path) for pg in pages if scanned(pg)))
+
+
+def log_usage(operation, pages_read=(), pages_written=(), summary="", agent="agent", hops=None,
+              new_links=None, duration_s=None, actual_input_tokens=None, actual_output_tokens=None,
+              notes="", tool_run=False, example=False):
+    """Append one usage line. Page names are resolved like links; token estimates are computed here."""
+    pages, names, aliases = load()
+    by_path = {pg.path: pg for pg in pages}
+    base = vault_tokens(pages)
+
+    def resolve_all(items):
+        found, missing = [], []
+        for it in items:
+            r = resolve(it, names, aliases)
+            (found.append(r) if r else missing.append(it))
+        return found, missing
+
+    read_paths, miss_r = resolve_all(pages_read)
+    write_paths, miss_w = resolve_all(pages_written)
+    subjects = sorted({by_path[p].subject for p in read_paths + write_paths
+                       if p in by_path and by_path[p].subject not in GLOBALISH})
+    if tool_run:  # a local script read the files; no LLM tokens were spent on them
+        est_read, saved = None, None
+    else:
+        est_read = sum(est_tokens(read(p)) for p in read_paths)
+        saved = base - est_read
+    rec = {
+        "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+        "operation": operation, "agent": agent, "summary": summary[:300],
+        "pages_read": [os.path.basename(p)[:-3] for p in read_paths],
+        "pages_written": [os.path.basename(p)[:-3] for p in write_paths],
+        "est_tokens_read": est_read, "est_tokens_vault": base, "est_tokens_saved": saved,
+        "hops": hops, "subjects_touched": subjects, "cross_subject": len(subjects) >= 2,
+        "new_links": new_links, "duration_s": duration_s,
+        "actual_input_tokens": actual_input_tokens, "actual_output_tokens": actual_output_tokens,
+        "notes": (notes + (" | not found: " + "; ".join(miss_r + miss_w) if miss_r + miss_w else "")).strip(" |"),
+    }
+    if example:
+        rec["example"] = True
+    _append_jsonl("usage.jsonl", rec)
+    return rec
+
+
+def snapshot_record():
+    pages, names, aliases, by_path, inbound, broken = graph()
+    content = [pg for pg in pages if scanned(pg)]
+    subjects = sorted({pg.subject for pg in content if pg.subject not in GLOBALISH})
+    links = cross = typed = 0
+    for pg in content:
+        for k in TYPED:
+            v = pg.fm.get(k)
+            typed += len(v) if isinstance(v, list) else 0
+        for t in pg.links:
+            dst = resolve(t, names, aliases)
+            if not dst or dst == pg.path:
+                continue
+            links += 1
+            d = by_path.get(dst)
+            if d and d.subject != pg.subject and d.subject in subjects and pg.subject in subjects:
+                cross += 1
+    by_type, by_status, by_subject = defaultdict(int), defaultdict(int), defaultdict(int)
+    for pg in content:
+        by_type[pg.type or "untyped"] += 1
+        st = pg.fm.get("status")
+        by_status[st if isinstance(st, str) and st else "-"] += 1
+        by_subject[pg.subject] += 1
+    orphans = sum(1 for pg in content if not rel(pg.path).startswith("_brain" + os.sep)
+                  and not is_protected(pg.path) and pg.type != "hub" and not inbound.get(pg.path))
+    return {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "pages": len(content),
+            "by_type": dict(by_type), "by_status": dict(by_status), "by_subject": dict(by_subject),
+            "links": links, "typed_relations": typed, "cross_subject_links": cross,
+            "orphans": orphans, "broken": len(set(broken)), "est_tokens_vault": vault_tokens(pages)}
+
+
+def cmd_log_usage(a):
+    if a.json:
+        d = json.loads(a.json)
+        op = d.pop("operation", a.op)
+    else:
+        d, op = {}, a.op
+    if op not in OPS:
+        sys.exit(f"log-usage: --op must be one of {', '.join(OPS)}")
+    split = lambda v: [x.strip() for x in (v if isinstance(v, list) else (v or "").split(";")) if x.strip()]
+    kw = dict(pages_read=split(d.get("pages_read", a.pages)), pages_written=split(d.get("pages_written", a.written)),
+              summary=d.get("summary", a.summary), agent=d.get("agent", a.agent), hops=d.get("hops", a.hops),
+              new_links=d.get("new_links", a.new_links), duration_s=d.get("duration_s", a.duration),
+              actual_input_tokens=d.get("actual_input_tokens", a.actual_in),
+              actual_output_tokens=d.get("actual_output_tokens", a.actual_out), notes=d.get("notes", a.notes))
+    rec = log_usage(op, **kw)
+    r, v = rec["est_tokens_read"], rec["est_tokens_vault"]
+    print(f"logged {op}: {len(rec['pages_read'])} page(s) read, ~{r} est. tokens vs ~{v} for the whole brain"
+          + (f" ({100 * (1 - r / v):.1f}% less)" if v else "")
+          + (f"; subjects: {', '.join(rec['subjects_touched'])}" if rec["subjects_touched"] else ""))
+    if rec["notes"]:
+        print("note: " + rec["notes"])
+
+
+def _median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if n else None
+
+
+def usage_summary(include_examples=True):
+    rows = [r for r in _read_jsonl("usage.jsonl") if include_examples or not r.get("example")]
+    ops = defaultdict(int)
+    for r in rows:
+        ops[r.get("operation", "?")] += 1
+    measured = [r for r in rows if isinstance(r.get("est_tokens_read"), (int, float))
+                and r.get("operation") in ("query", "ingest") and r.get("est_tokens_vault")]
+    reads = [r["est_tokens_read"] for r in measured]
+    bases = [r["est_tokens_vault"] for r in measured]
+    ratios = [r["est_tokens_read"] / r["est_tokens_vault"] for r in measured]
+    qi = [r for r in rows if r.get("operation") in ("query", "ingest")]
+    return {
+        "rows": len(rows), "ops": dict(ops), "measured": len(measured),
+        "median_read": _median(reads), "mean_read": (sum(reads) / len(reads)) if reads else None,
+        "median_vault": _median(bases), "mean_vault": (sum(bases) / len(bases)) if bases else None,
+        "median_read_ratio": _median(ratios),
+        "savings_ratio": (1 - sum(reads) / sum(bases)) if bases and sum(bases) else None,
+        "cross_subject_rate": (sum(1 for r in qi if r.get("cross_subject")) / len(qi)) if qi else None,
+        "new_links": sum(r.get("new_links") or 0 for r in rows),
+    }
+
+
+def _write_csv(path, fields, rows):
+    import csv
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: (";".join(map(str, v)) if isinstance(v, list) else v) for k, v in r.items()})
+
+
+def snapshot_rows():
+    out = []
+    for s in _read_jsonl("snapshots.jsonl"):
+        row = {k: s.get(k) for k in ("ts", "pages", "links", "typed_relations", "cross_subject_links",
+                                     "orphans", "broken", "est_tokens_vault")}
+        for grp in ("by_status", "by_type", "by_subject"):
+            for k, v in (s.get(grp) or {}).items():
+                row[f"{grp[3:]}:{k}"] = v
+        out.append(row)
+    return out
+
+
+def cmd_metrics(a):
+    """`stats`: usage summary + graph growth; --csv DIR exports both tables; --pages shows page counts."""
+    if a.pages_table:
+        return cmd_stats()
+    s = usage_summary()
+    fmt = lambda x, pct=False: "n/a" if x is None else (f"{100 * x:.1f}%" if pct else f"{x:,.0f}")
+    print(f"# Leon stats — {s['rows']} usage line(s) in _brain/metrics/usage.jsonl")
+    print("\n## Operations")
+    for k in sorted(s["ops"]):
+        print(f"- {k}: {s['ops'][k]}")
+    print(f"\n## Retrieval (query + ingest with estimates: {s['measured']})")
+    print(f"- est. tokens read per operation: median {fmt(s['median_read'])}, mean {fmt(s['mean_read'])}")
+    print(f"- 'read everything' baseline:      median {fmt(s['median_vault'])}, mean {fmt(s['mean_vault'])}")
+    print(f"- savings ratio (1 - read/baseline, pooled): {fmt(s['savings_ratio'], True)}")
+    print(f"- cross-subject rate (answers drawing on 2+ subjects): {fmt(s['cross_subject_rate'], True)}")
+    print(f"- new links logged: {s['new_links']}")
+    snaps = snapshot_rows()
+    if snaps:
+        f, l = snaps[0], snaps[-1]
+        print(f"\n## Graph growth ({len(snaps)} snapshot(s), {f['ts'][:10]} → {l['ts'][:10]})")
+        for k in ("pages", "links", "typed_relations", "cross_subject_links", "orphans", "est_tokens_vault"):
+            print(f"- {k}: {f[k]} → {l[k]}")
+        sts = sorted({k for r in snaps for k in r if k.startswith("status:")})
+        print("- pages by status: " + ", ".join(f"{k[7:]} {f.get(k, 0)} → {l.get(k, 0)}" for k in sts))
+    if any(r.get("example") for r in _read_jsonl("usage.jsonl")):
+        print("\n(includes lines marked \"example\": true — demo data, not real usage)")
+    if a.csv:
+        usage = _read_jsonl("usage.jsonl")
+        _write_csv(os.path.join(a.csv, "usage.csv"), USAGE_FIELDS, usage)
+        cols = []
+        for r in snaps:
+            cols += [k for k in r if k not in cols]
+        _write_csv(os.path.join(a.csv, "snapshots.csv"), cols, snaps)
+        print(f"\nCSV written: {os.path.join(a.csv, 'usage.csv')}, {os.path.join(a.csv, 'snapshots.csv')}")
+
+
+def cmd_stats():
+    pages, *_ = graph()
+    c = defaultdict(int)
+    for pg in pages:
+        if not is_skipped(pg.path):
+            c[(pg.subject, pg.type or "-", pg.fm.get("status") or "-")] += 1
+    for k in sorted(c):
+        print("\t".join(map(str, k)), c[k], sep="\t")
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(prog="brain.py", description="Maintain a Leon brain (Obsidian + agent-maintained wiki).")
+    ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject", "log-usage"])
+    ap.add_argument("name", nargs="?", help="subject name for new-subject")
+    ap.add_argument("--root", help="folder that contains _brain/ (default: inferred from this file)")
+    ap.add_argument("--vault", help="Obsidian vault root for link resolution (default: auto-detect .obsidian/)")
+    ap.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
+    ap.add_argument("--write", action="store_true", help="suggest: write candidates into bridges.md")
+    ap.add_argument("--top", type=int, default=15, help="suggest: number of candidates")
+    ap.add_argument("--csv", metavar="DIR", help="stats: also export usage.csv and snapshots.csv to DIR")
+    ap.add_argument("--pages-table", action="store_true", help="stats: page counts by subject/type/status instead")
+    g = ap.add_argument_group("log-usage")
+    g.add_argument("--op", choices=OPS, default="query")
+    g.add_argument("--pages", default="", help='pages actually read, separated by ";"')
+    g.add_argument("--written", default="", help='pages written, separated by ";"')
+    g.add_argument("--summary", default="", help="short question or item summary (redact freely)")
+    g.add_argument("--agent", default="agent", help="generic agent/session label")
+    g.add_argument("--hops", type=int, help="link distance walked from the entry pages")
+    g.add_argument("--new-links", type=int, help="links added")
+    g.add_argument("--duration", type=float, help="seconds, if known")
+    g.add_argument("--actual-in", type=int, help="real input tokens, only if the agent knows them")
+    g.add_argument("--actual-out", type=int, help="real output tokens, only if the agent knows them")
+    g.add_argument("--notes", default="")
+    g.add_argument("--json", help="all of the above as one JSON object instead of flags")
+    a = ap.parse_args(argv)
+    configure(a.root, a.vault, a.dry_run)
+    if a.command == "reindex":
+        cmd_reindex()
+        log_usage("reindex", agent="brain.py", tool_run=True, summary="rebuild index, backlinks, candidates")
+    elif a.command == "lint":
+        cmd_lint()
+        log_usage("lint", agent="brain.py", tool_run=True, summary="health report")
+    elif a.command == "links":
+        cmd_links()
+    elif a.command == "stats":
+        cmd_metrics(a)
+    elif a.command == "suggest":
+        cmd_suggest(write=a.write, top=a.top)
+        log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top} candidates")
+    elif a.command == "log-usage":
+        cmd_log_usage(a)
+    elif a.command == "new-subject":
+        if not a.name:
+            ap.error("new-subject needs a NAME")
+        cmd_new_subject(a.name)
+
+
+if __name__ == "__main__":
+    main()

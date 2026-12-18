@@ -1,0 +1,13 @@
+{
+  "owner": "owner",
+  "frozen_files": [],
+  "frozen_dirs": [],
+  "skip_dirs": [
+    "templates",
+    "Templates",
+    "_to_delete",
+    "inbox"
+  ],
+  "stale_days": 90,
+  "frozen_label": "frozen"
+}

@@ -1,0 +1,175 @@
+---
+aliases:
+  - Brain schema
+type: schema
+subject: global
+author: assistant
+status: growing
+confidence: high
+gist: "Rules and workflows for this Leon brain: layout, page format, links, and the ingest / query / reindex / capture / lint / project workflows."
+related:
+  - "[[index]]"
+  - "[[log]]"
+  - "[[bridges]]"
+  - "[[communication profile]]"
+  - "[[corrections log]]"
+  - "[[learning trail]]"
+created: 2026-01-01
+updated: 2026-01-01
+last_reviewed: 2026-01-01
+---
+# Leon — schema
+
+**Leon** is a personal research brain: an LLM-maintained wiki of linked markdown pages that sits in an Obsidian vault and is modelled on how memory works. This file is the rulebook for any agent (or person) maintaining it. Its core principle: **raw sources stay as they are**, an agent maintains the wiki on top, and fixed workflows keep it consistent.
+
+"The owner" below means the human whose brain this is. Their `author:` value is set in `_brain/config.json` (`"owner"`).
+
+## Session start (every agent, every session, before anything else)
+
+1. Read [[communication profile]] (how the owner writes and wants answers), [[corrections log]] (rules from past corrections) and the patterns at the top of [[learning trail]] (how the owner learns).
+2. **Active corrections override any default**, including this file's defaults and your own habits.
+3. Use [[index]] to find what you need.
+
+## Hard rules
+
+1. **Frozen files are never modified, moved or renamed.** List them in `config.json` (`frozen_files`, `frozen_dirs`), e.g. a task board and its card notes. You may link *to* them. Suggest changes to them in chat instead.
+2. **Never rewrite, condense or delete the owner's text.** Every page has `author:`.
+   - `author: <owner>` (the owner wrote or co-wrote the body): only add frontmatter, append sections (`## Connections`, the generated `## Backlinks`) or append dated updates.
+   - `author: assistant`: the agent may update the body freely, keeping it accurate and sourced.
+   - If the owner writes into an assistant page, it becomes the owner's.
+3. **Delete nothing.** Move unwanted files to a dated folder and say so.
+4. **File names are identities.** Obsidian resolves `[[links]]` by file name across the whole vault, case-insensitively, so names must stay unchanged and unique vault-wide (attachments too). Moving a file between folders is safe; renaming it is not. If a name already exists elsewhere in the vault, link with a path: `[[subject/concepts/name|name]]`. Avoid `: / \ # ^ [ ] |` in names, and anything your vault's ignore filters hide.
+5. **Plan before drastic changes** (several moves or new pages at once): propose, get a yes, then act.
+6. **Raw material is immutable:** PDFs, annotations, drawings. Paper folders move as one unit.
+
+## How the brain maps to memory
+
+| Brain part | Job | Here |
+|---|---|---|
+| Hippocampus (episodic) | what happened, when | `episodes/` in each subject + [[log]] |
+| Neocortex (semantic) | stable ideas, free of when learned | `concepts/` |
+| Entity memory | people, tools, datasets, places | `entities/` |
+| Sensory input | raw material, never edited | `sources/` (one folder per paper/book/video: file + reading note) |
+| Association cortex | many memories combined into understanding | `syntheses/` |
+| Prefrontal (goals, plans) | what you're building and what it draws on | `projects/` |
+| Synapses | typed, weighted connections | `[[wikilinks]]` + typed relation properties |
+| Working memory | what you're doing right now | your task board (frozen; the brain only reads it) |
+| Social memory / habit learning | how the owner talks, and mistakes not to repeat | [[communication profile]], [[corrections log]] |
+| Metacognition | how the owner learns | [[learning trail]] |
+| Sleep | replay and consolidate | **Reindex** |
+| Synaptic pruning | drop weak or wrong connections | **Lint** |
+| Spreading activation | recall by association | **Query** |
+
+## Layout
+
+```
+<brain root>/
+├─ _brain/            BRAIN.md, config.json, index.md, log.md, bridges.md, self/, inbox/, templates/, tools/brain.py
+└─ <subject>/         one folder per interest (create with `brain.py new-subject NAME`)
+   ├─ <subject> hub.md
+   ├─ projects/  concepts/  entities/  sources/  episodes/  syntheses/
+```
+
+**Subjects are interests; projects go inside them as they come.**
+
+**Ownership rule (this is the interpolation):** a general idea lives once, in the subject that owns the discipline. Projects and pages in other subjects link to it rather than re-explaining it. One concept page, many subjects pointing at it. Ideas that join two subjects get a line in [[bridges]].
+
+## Page format
+
+```yaml
+type: concept | entity | source | episode | synthesis | hub | project | self
+subject: cooking                # folder that owns it, or global
+author: owner | assistant       # who wrote the body ("owner" = value in config.json)
+status: seed | growing | evergreen    # projects: idea | active | paused | done
+confidence: low | medium | high
+gist: "one sentence"            # shown in index.md
+sources: ["[[...]]"]            # evidence
+related: ["[[...]]"]            # untyped association
+supports: []                    # typed synapses: lists of "[[links]]"
+contradicts: []
+part-of: []
+used-in: []
+prerequisite-for: []
+borrows-from: []                # projects: ideas/papers/tools applied, from any subject
+outputs: []                     # projects: what it produced
+created: YYYY-MM-DD
+updated: YYYY-MM-DD             # last content change
+last_reviewed: YYYY-MM-DD       # last check that it is still true
+```
+
+Links in frontmatter must be quoted (`"[[X]]"`). Obsidian then shows them as clickable properties and counts them in graph view.
+
+The body has a one-line **Gist**, the explanation (intuition first, then formalism), a `## Connections` section of hand-written links with reasons, and finally the generated `## Backlinks` block. That block is fenced by the HTML comments `backlinks:start` and `backlinks:end` on their own lines; never edit inside it.
+
+**Status lifecycle:** seed → growing → evergreen. Link strength: links repeated across pages and typed relations are strong synapses. Backlink counts show strength.
+
+## Workflows
+
+### 1. Ingest (new paper, meeting, note, idea)
+1. Locate the item: `_brain/inbox/`, a file the owner names, or text pasted in chat.
+2. Pick its subject (ownership rule) and type. Raw material goes to `sources/<Title>/`; meetings and journals go to `episodes/`.
+3. Check the name is unique vault-wide. If a page with that name or alias exists, **grow it** rather than creating a new one: keep the file name, add the full title as an alias, and replace any seed callout.
+4. Write the page with frontmatter.
+5. Update every concept, entity, method or person it touches (append a dated, cited bullet), or create a seed page. Add typed relations where they are clear.
+6. If it contradicts a page, don't overwrite: add `contradicts:` and a dated note on both, and tell the owner.
+7. If it joins two subjects, add a [[bridges]] line. Add new pages to their subject hub.
+8. If it is the owner's own note or came from a learning session, add a [[learning trail]] entry. If it relates to a project, update that project's `borrows-from:` and log.
+9. Update `updated` and `last_reviewed` on every page you touched.
+10. Move the inbox file to its home (don't delete it), append to [[log]], and run `brain.py reindex`.
+11. Suggest (never make) changes to frozen files, such as new tasks for the board.
+12. **Log usage:** `brain.py log-usage --op ingest --pages "<pages you actually read>" --written "<pages you wrote>" --new-links N --summary "<item>"`.
+
+### 2. Query (answer from the brain)
+1. Read [[index]], then the relevant hubs.
+2. Spreading activation: open the best-matching pages, then follow links and backlinks **two hops** out, preferring typed relations and evergreen or high-confidence pages.
+3. Answer with citations to pages. Say what is seed or low confidence.
+4. Offer to file a durable answer as a `syntheses/` page.
+5. **Log usage:** `brain.py log-usage --op query --pages "<every page you actually read, index included>" --hops N --summary "<short question>"`. List only pages you really opened; the tool computes the token estimates.
+
+### 3. Reindex ("sleep", after a batch of work or weekly)
+1. Replay [[log]] since the last reindex.
+2. Consolidate: merge duplicates (keep the older name and add the other as an alias), and promote seed → growing → evergreen.
+3. Run `brain.py reindex`. It regenerates [[index]], rebuilds every Backlinks block, and writes scored candidate links into the **Candidates (unreviewed)** section of [[bridges]].
+4. Review the candidates: confirm real ones as links or bridge lines, and ignore the rest. Candidates never auto-link.
+5. Log `## [date] reindex | …`.
+
+### 4. Capture (continuous)
+Triggers: the owner corrects a response or states a preference ("don't do X", "I meant Y", "stop…", "always…", "never…").
+1. Before continuing, append an entry to [[corrections log]]: a verbatim quote, then **Rule**, **Scope** and **Status: active**.
+2. If it conflicts with an older entry, mark the old one `superseded by C-0xx`. Never delete it.
+3. If it is about style, add or refine a dated bullet in [[communication profile]].
+4. Tell the owner in one line ("Noted as C-007: …"), log it, and follow the rule from then on.
+5. When the owner explains something back in their own words, or a learning session ends, add a [[learning trail]] entry.
+
+### 5. Lint ("pruning", monthly)
+1. Run `brain.py lint`. It reports broken and ambiguous links, orphans, duplicate names, stale pages, seeds, pages missing `author:`, untyped pages, and corrections entries missing a Rule or Scope.
+2. Fix broken links with seed pages (or typo fixes, in assistant pages only), give orphans an inbound link, and re-check stale pages.
+3. Log `## [date] lint | …`.
+
+### 6. New project (whenever the owner mentions an idea)
+1. Pick the subject that owns the project's main discipline; ask in one line if unclear.
+2. Create `<subject>/projects/<Name>.md` from `templates/tpl - project.md` (`status: idea` unless already active).
+3. Fill `borrows-from:` with concepts, sources and tools **from any subject**, creating seed pages for anything missing. This is where interpolation happens.
+4. Add it to the subject hub, add a bridges line if it borrows across subjects, log it, and reindex.
+
+## Metrics
+
+The design makes claims (index-first retrieval reads less, links make subjects meet). Metrics let the owner test them with data instead of taking them on faith.
+
+- `_brain/metrics/usage.jsonl`: one JSON line per operation. Fields:
+  - `ts`, `operation` (ingest | query | reindex | lint | suggest | capture | new-project), `agent` (a generic label), `summary` (short, the owner may redact)
+  - `pages_read`, `pages_written`: page names
+  - `est_tokens_read`: estimated tokens of the pages actually read
+  - `est_tokens_vault`: estimated tokens of every brain page, the "read everything" baseline
+  - `est_tokens_saved` = vault − read
+  - `hops` (link distance walked), `subjects_touched`, `cross_subject` (true if 2+ subjects), `new_links`, `duration_s`
+  - `actual_input_tokens`, `actual_output_tokens`: real counts **only** when the agent knows them; otherwise null. Never invent them.
+  - `notes`, and `example: true` on demo data.
+- `_brain/metrics/snapshots.jsonl`: one line per reindex with page counts by type, status and subject, plus link, typed-relation, cross-subject-link, orphan and broken counts, and the vault token size. Charting it shows how the graph grows.
+- **Estimates are characters ÷ 4**, a rough rule of thumb for English text. They compare like with like (pages read vs all pages), but they are not billing numbers, and they leave out the agent's own prompt, the conversation and the answer.
+- `reindex`, `lint` and `suggest` log themselves, with null token estimates, because a local script spends no LLM tokens. Agents log query, ingest, capture and new-project.
+- `brain.py stats` summarises: operations per type, median and mean tokens read vs the baseline, the pooled savings ratio, the cross-subject rate, links added, and growth across snapshots. `--csv DIR` exports `usage.csv` and `snapshots.csv` for analysis.
+
+## Tool
+
+`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex`, `lint`, `links`, `stats [--csv DIR] [--pages-table]`, `suggest [--write] [--top N]`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`.

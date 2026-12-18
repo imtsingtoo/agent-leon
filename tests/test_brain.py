@@ -1,0 +1,225 @@
+"""Stdlib unittest suite for _brain/tools/brain.py. Run: python3 -m unittest discover -s tests -v"""
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(HERE, "..", "_brain", "tools", "brain.py")
+spec = importlib.util.spec_from_file_location("brain", TOOL)
+brain = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(brain)
+
+
+def page(root, rel, body, fm=None):
+    fm = fm if fm is not None else {"type": "concept", "subject": rel.split("/")[0], "author": "owner"}
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    head = "---\n" + "".join(f"{k}: {v}\n" for k, v in fm.items()) + "---\n"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(head + body)
+    return path
+
+
+def readf(path, mode="r"):
+    with open(path, mode) as fh:
+        return fh.read()
+
+
+def run(fn, *a, **k):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        fn(*a, **k)
+    return buf.getvalue()
+
+
+def snapshot(root):
+    """Hashes of every file except the append-only metrics logs."""
+    out = {}
+    for d, _, fs in os.walk(root):
+        if os.sep + "metrics" in d:
+            continue
+        for f in fs:
+            p = os.path.join(d, f)
+            out[p] = hashlib.sha256(readf(p, "rb")).hexdigest()
+    return out
+
+
+class BrainTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        os.makedirs(os.path.join(self.root, "_brain"))
+        with open(os.path.join(self.root, "_brain", "index.md"), "w") as fh:
+            fh.write("# Index\n\n<!-- index:start -->\n<!-- index:end -->\n")
+        with open(os.path.join(self.root, "_brain", "bridges.md"), "w") as fh:
+            fh.write("---\ntype: synthesis\nsubject: global\nauthor: assistant\n---\n# Bridges\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cfg(self, **extra):
+        with open(os.path.join(self.root, "_brain", "config.json"), "w") as fh:
+            json.dump(extra, fh)
+
+    def broken(self):
+        brain.configure(self.root)
+        return {t for _, t, _ in brain.graph()[5]}
+
+    # ---- link resolution
+    def test_case_insensitive_resolution(self):
+        page(self.root, "chem/concepts/Maillard reaction.md", "x")
+        page(self.root, "cook/concepts/Searing.md", "see [[maillard REACTION]]")
+        self.assertEqual(self.broken(), set())
+
+    def test_aliases_are_not_followed(self):
+        page(self.root, "chem/concepts/Maillard reaction.md", "x",
+             {"type": "concept", "subject": "chem", "author": "owner", "aliases": "browning"})
+        page(self.root, "cook/concepts/Searing.md", "see [[browning]]")
+        self.assertEqual(self.broken(), {"browning"})
+
+    def test_path_links_and_ambiguous_names(self):
+        page(self.root, "a/concepts/Notes.md", "x")
+        page(self.root, "b/concepts/Notes.md", "y")
+        page(self.root, "c/concepts/User.md", "[[Notes]] and [[b/concepts/Notes|Notes]]")
+        brain.configure(self.root)
+        pages, names, aliases, *_ = brain.graph()
+        self.assertEqual(brain.resolve("b/concepts/Notes", names, aliases),
+                         os.path.join(self.root, "b/concepts/Notes.md"))
+        amb = [t for _, t, _ in brain.graph.ambiguous]
+        self.assertEqual(amb, ["Notes"])  # only the bare link is ambiguous
+
+    def test_links_in_code_are_ignored(self):
+        page(self.root, "a/concepts/A.md", "`[[Nope]]` and\n```\n[[AlsoNope]]\n```\n")
+        self.assertEqual(self.broken(), set())
+
+    # ---- backlinks
+    def test_backlinks_written_and_idempotent(self):
+        a = page(self.root, "a/concepts/A.md", "links [[B]]\n")
+        b = page(self.root, "b/concepts/B.md", "nothing\n")
+        brain.configure(self.root)
+        run(brain.cmd_reindex)
+        self.assertIn("[[A]]", readf(b))
+        before = snapshot(self.root)
+        run(brain.cmd_reindex)
+        self.assertEqual(before, snapshot(self.root), "second reindex changed files")
+        self.assertEqual(readf(a).count("<!-- backlinks:start -->"), 1)
+
+    def test_markers_only_count_on_their_own_line(self):
+        prose = "Text mentions `<!-- backlinks:start -->` inline and keeps going.\nMore text.\n"
+        p = page(self.root, "a/concepts/Doc.md", prose)
+        page(self.root, "b/concepts/Other.md", "[[Doc]]\n")
+        brain.configure(self.root)
+        run(brain.cmd_reindex)
+        text = readf(p)
+        self.assertIn(prose, text)          # prose intact
+        self.assertTrue(text.rstrip().endswith("<!-- backlinks:end -->"))
+
+    # ---- protection
+    def test_frozen_files_are_never_written(self):
+        self.cfg(frozen_files=["work/board.md"], frozen_dirs=["board_notes"])
+        board = page(self.root, "work/board.md", "[[Card]]\n")
+        card = page(self.root, "work/board_notes/Card.md", "card\n")
+        page(self.root, "work/concepts/Idea.md", "[[board]] [[Card]]\n")
+        sums = {p: hashlib.sha256(readf(p, "rb")).hexdigest() for p in (board, card)}
+        brain.configure(self.root)
+        run(brain.cmd_reindex)
+        for p, h in sums.items():
+            self.assertEqual(h, hashlib.sha256(readf(p, "rb")).hexdigest(), p)
+        with self.assertRaises(RuntimeError):
+            brain.write_file(board, "x")
+
+    def test_dry_run_writes_nothing(self):
+        page(self.root, "a/concepts/A.md", "[[B]]\n")
+        page(self.root, "b/concepts/B.md", "x\n")
+        before = snapshot(self.root)
+        brain.configure(self.root, dry_run=True)
+        out = run(brain.cmd_reindex)
+        self.assertIn("[dry-run]", out)
+        self.assertEqual(before, snapshot(self.root))
+
+    # ---- interpolation
+    def test_suggest_finds_unlinked_cross_subject_mention(self):
+        page(self.root, "chem/concepts/Emulsions.md", "x\n")
+        page(self.root, "cook/concepts/Vinaigrette.md", "this is basically one of those emulsions\n")
+        brain.configure(self.root)
+        names = {(a.name, b.name) for a, b, _, _ in brain.candidates()}
+        self.assertTrue({("Vinaigrette", "Emulsions"), ("Emulsions", "Vinaigrette")} & names)
+
+    def test_corrections_lint(self):
+        page(self.root, "_brain/self/corrections log.md",
+             "### C-001 — 2026-01-01 — t\n- **Rule:** do x\n- **Scope:**\n",
+             {"type": "self", "subject": "global", "author": "assistant"})
+        brain.configure(self.root)
+        out = run(brain.cmd_lint)
+        self.assertIn("C-001 — 2026-01-01 — t: missing Scope", out)
+
+
+    # ---- metrics
+    def test_token_estimate(self):
+        self.assertEqual(brain.est_tokens(""), 0)
+        self.assertEqual(brain.est_tokens("abcd"), 1)
+        self.assertEqual(brain.est_tokens("abcde"), 2)
+
+    def test_log_usage_savings_and_subjects(self):
+        page(self.root, "chem/concepts/Emulsions.md", "e" * 400)
+        page(self.root, "cook/concepts/Vinaigrette.md", "v" * 400)
+        page(self.root, "cook/concepts/Big.md", "b" * 4000)
+        brain.configure(self.root)
+        rec = brain.log_usage("query", ["Emulsions", "vinaigrette", "Missing page"], summary="q")
+        self.assertEqual(rec["pages_read"], ["Emulsions", "Vinaigrette"])
+        self.assertTrue(rec["cross_subject"])
+        self.assertEqual(rec["subjects_touched"], ["chem", "cook"])
+        self.assertEqual(rec["est_tokens_saved"], rec["est_tokens_vault"] - rec["est_tokens_read"])
+        self.assertGreater(rec["est_tokens_saved"], 0)
+        self.assertIsNone(rec["actual_input_tokens"])          # never invented
+        self.assertIn("Missing page", rec["notes"])
+        rows = brain._read_jsonl("usage.jsonl")
+        self.assertEqual(len(rows), 1)
+
+    def test_tool_runs_have_no_token_estimate(self):
+        page(self.root, "a/concepts/A.md", "x")
+        brain.configure(self.root)
+        rec = brain.log_usage("lint", agent="brain.py", tool_run=True)
+        self.assertIsNone(rec["est_tokens_read"])
+        self.assertIsNone(brain.usage_summary()["savings_ratio"])
+
+    def test_stats_summary_and_csv(self):
+        page(self.root, "a/concepts/A.md", "a" * 400)
+        page(self.root, "b/concepts/B.md", "b" * 1200)
+        brain.configure(self.root)
+        brain.log_usage("query", ["A"])
+        brain.log_usage("query", ["A", "B"])
+        run(brain.cmd_reindex)                     # also appends a snapshot
+        s = brain.usage_summary()
+        self.assertEqual(s["ops"], {"query": 2})
+        self.assertAlmostEqual(s["cross_subject_rate"], 0.5)
+        self.assertTrue(0 < s["savings_ratio"] < 1)
+        out = os.path.join(self.root, "export")
+        args = type("A", (), {"pages_table": False, "csv": out})()
+        text = run(brain.cmd_metrics, args)
+        self.assertIn("savings ratio", text)
+        import csv
+        with open(os.path.join(out, "usage.csv"), newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["pages_read"], "A;B")
+        with open(os.path.join(out, "snapshots.csv"), newline="") as fh:
+            snaps = list(csv.DictReader(fh))
+        self.assertEqual(len(snaps), 1)
+        self.assertIn("status:-", snaps[0])
+
+    def test_dry_run_logs_nothing(self):
+        page(self.root, "a/concepts/A.md", "x")
+        brain.configure(self.root, dry_run=True)
+        brain.log_usage("query", ["A"])
+        run(brain.cmd_reindex)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "_brain", "metrics")))
+
+
+if __name__ == "__main__":
+    unittest.main()

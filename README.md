@@ -1,0 +1,150 @@
+# Leon: an interpolating knowledge base for multi-project researchers
+
+## Abstract
+
+Researchers often run several projects, in the same domain or in different ones. Insight rarely moves between them: notes are siloed per project, and AI assistants forget everything between sessions. **Leon** is a personal knowledge base, kept as plain markdown and maintained by an LLM agent. It stores each idea once, links it to every project that uses it, and surfaces connections across domains. Its value is **interpolation**: research done in one context can generate ideas in another.
+
+## 1. Why
+
+```mermaid
+flowchart TB
+  subgraph Today["Typical setup: siloed notes"]
+    direction LR
+    A1[Project A notes] ~~~ B1[Project B notes] ~~~ C1[Project C notes]
+  end
+  subgraph Leon["Leon: linked through shared ideas"]
+    direction LR
+    A2[Project A] --> X((shared concept))
+    B2[Project B] --> X
+    C2[Project C] --> Y((shared method))
+    A2 --> Y
+  end
+```
+
+- **Silos**: what you learn for project A is invisible from project B.
+- **Amnesia**: assistants re-derive context and repeat mistakes every session.
+- **Search ≠ structure**: retrieval finds documents, not the relationships between them.
+
+*Inspiration:* Leonardo da Vinci's notebooks mixed anatomy, hydraulics and art on the same page and reasoned by analogy across them. Renaissance commonplace books indexed excerpts by topic so ideas from different sources could be recombined. Leon is a digital version of that practice, with an agent doing the indexing and linking.
+
+## 2. Architecture
+
+```mermaid
+flowchart TB
+  U([Researcher]) <--> AG[LLM agent]
+  AG -- reads first --> S[BRAIN.md<br/>schema + workflows]
+  AG -- reads first --> SELF[self/<br/>profile · corrections · learning trail]
+  AG <--> G
+  subgraph G["Knowledge graph (markdown + wikilinks)"]
+    direction LR
+    IDX[index · log · bridges]
+    subgraph SUB["per subject"]
+      SRC[sources] --> CON[concepts]
+      EPI[episodes] --> CON
+      CON --> SYN[syntheses]
+      ENT[entities] --> SYN
+      PRJ[projects] -- borrows-from --> CON
+    end
+  end
+  T[brain.py] -- backlinks · index · lint · suggest · metrics --> G
+```
+
+| Page | Memory analogue | Holds |
+|---|---|---|
+| source | sensory input | raw papers and data (immutable) |
+| episode | episodic | dated events: meetings, reading sessions |
+| concept / entity | semantic | one idea, person, tool or dataset per page |
+| synthesis | association | reviews, comparisons, conclusions |
+| project | goals | a project and what it borrows |
+
+Typed relations in frontmatter: `supports` · `contradicts` · `part-of` · `used-in` · `prerequisite-for` · `borrows-from`. Every page records its `author` (human or agent) and a `status` (seed → growing → evergreen).
+
+## 3. How it works
+
+```mermaid
+flowchart LR
+  IN[New material] -->|Ingest · encode| G[(Graph)]
+  Q[Question] -->|Query · spreading activation| G
+  G -->|answer + citations| R[Researcher]
+  R -->|correction| C[Capture] --> SELF[(self/)]
+  G -->|Reindex · sleep| G
+  G -->|Lint · prune| G
+```
+
+| Operation | What happens |
+|---|---|
+| **Ingest** | File the item; create or update every concept and entity it touches; link across subjects; flag contradictions |
+| **Query** | Index → two link hops out across subjects → cited answer, optionally saved as a synthesis |
+| **Reindex** | Merge duplicates, promote mature pages, rebuild backlinks and the index, refresh bridge candidates |
+| **Lint** | Report broken or ambiguous links, orphans, duplicate names, stale and seed pages |
+| **Capture** | Log each correction verbatim as a rule; every session reads the log first |
+
+## 4. Interpolation and idea generation
+
+```mermaid
+flowchart LR
+  subgraph cook["cooking"]
+    P1[Sourdough project]
+  end
+  subgraph chem["chemistry"]
+    MR((Maillard reaction))
+    FE((Fermentation))
+  end
+  subgraph garden["gardening"]
+    P2[Compost project]
+  end
+  P1 -- borrows-from --> MR
+  P1 -- borrows-from --> FE
+  P2 -. suggested bridge .-> FE
+```
+
+1. **Shared concepts**: an idea lives once, in its home subject, and progress on it reaches every project that borrows it.
+2. **Typed paths**: the agent can reason in chains ("A is a prerequisite for B, which is used in C").
+3. **Suggested bridges**: `brain.py suggest` scores unlinked pairs across subjects by shared neighbours (Adamic-Adar) and by unlinked mentions. You confirm the real ones.
+4. **Contextual queries**: a two-hop walk from inside one project pulls in findings from the others. That is where new ideas come from.
+
+## 5. Advantages
+
+| | |
+|---|---|
+| Cross-project insight | the main value proposition |
+| Compounding | knowledge is compiled once and refined, not re-derived each session |
+| Possible token savings | the agent reads the index and a few pages, not the corpus (a hypothesis, measured in §6) |
+| Provenance | claims cite their sources; human-written text is never rewritten |
+| Persistence | your corrections and learning style carry across sessions |
+| No lock-in | plain markdown, any agent, git-friendly |
+
+## 6. Measurement
+
+Each query and ingest appends to `_brain/metrics/usage.jsonl`: pages read, estimated tokens read (characters ÷ 4) against a read-everything baseline, subjects touched, and whether the operation crossed subjects. Each reindex appends a graph snapshot to `snapshots.jsonl`. `brain.py stats --csv DIR` exports both, for analyzing the savings ratio, the cross-subject rate and graph growth.
+
+**Limitations.** Token savings are unproven, because ingest has an up-front cost and the baseline overstates what a search-based agent would read. Suggested bridges are heuristic. The memory analogies are a design metaphor, not neuroscience.
+
+## 7. Usage
+
+```
+vault/
+├─ _brain/   BRAIN.md · index.md · log.md · bridges.md · config.json
+│            self/ · metrics/ · inbox/ · templates/ · tools/brain.py
+└─ <subject>/  <subject> hub.md · projects/ concepts/ entities/ sources/ episodes/ syntheses/
+```
+
+1. Copy `_brain/` into an Obsidian vault. In `config.json`, set `owner` and any `frozen_files` (for example a task board).
+2. Create each domain with `python3 _brain/tools/brain.py new-subject "<name>"`.
+3. Tell your agent: *"Read `_brain/BRAIN.md` and follow its Session start steps."*
+4. Talk to it in plain language: "ingest this paper", "what do we know about X?", "new project idea: …", "reindex".
+
+| Command | Purpose |
+|---|---|
+| `reindex` | rebuild the index, backlinks and bridge candidates (safe to repeat) |
+| `lint` | health report |
+| `suggest [--top N]` | candidate cross-subject links |
+| `stats [--csv DIR]` | usage and growth metrics |
+| `log-usage …` | record a query or ingest |
+| `new-subject NAME` | create a subject folder and hub |
+
+All commands accept `--root`, `--vault` and `--dry-run`. Python 3.9+, stdlib only. A demo vault is in `example/`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
