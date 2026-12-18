@@ -1,0 +1,87 @@
+# Installing Leon (instructions for the agent)
+
+You are an AI agent. The user asked you to install Leon and onboard them. Follow these steps in order. Speak plainly: the user should never need to run or understand a command below.
+
+**Rules for the whole install:** nothing leaves this machine, and you never push anything · delete nothing (move it to `_to_delete/` and list it) · move files, never rename them · never edit text the user wrote (add frontmatter and appended sections only) · never touch a file the user freezes · at every **STOP**, wait for the user's yes.
+
+## 1. Locate
+
+1. Ask: *"New vault, or an existing notes folder? Where is it?"* Default to the current folder. Call it `VAULT`.
+2. If `VAULT/_brain/BRAIN.md` exists, Leon is already installed. **STOP** and offer an update instead: copy only `_brain/tools/brain.py` and `_brain/templates/` from a fresh copy, and keep everything else.
+3. Get Leon into a temporary folder `LEON`, outside the vault:
+   ```bash
+   LEON="${TMPDIR:-/tmp}/leon" && git clone --depth 1 https://github.com/<you>/leon "$LEON"
+   ```
+   If git is unavailable, download the repository zip and unpack it there.
+
+## 2. Survey (read-only)
+
+```bash
+python3 "$LEON/_brain/tools/brain.py" survey --root "$VAULT"
+```
+
+Summarize for the user in five lines or fewer: number of notes, folders, likely task boards, broken links, duplicates. A vault with no notes is a **fresh install**; anything else is an **adoption**.
+
+## 3. Interview (one message, five questions at most)
+
+1. What should I call you? (→ `owner`; pages you write are never rewritten)
+2. Which subjects interest you, and which projects are you working on now? (→ subject folders and project pages)
+3. Anything I must never touch? Name what the survey flagged, e.g. a task board. (→ `frozen_files` / `frozen_dirs`)
+4. How do you like answers (short or detailed, tables or prose), and how do you learn best?
+5. (Adoption only) May I reorganize the inside of your folders, if I show you the plan first?
+
+## 4. Back up and install
+
+**STOP** and say what you will do: back up `VAULT`, then add a `_brain/` folder.
+
+```bash
+tar -czf "$VAULT/../$(basename "$VAULT")-backup-$(date +%F).tar.gz" -C "$VAULT" .
+cp -R "$LEON/_brain" "$VAULT/"
+rm -rf "$VAULT/_brain/metrics"
+cd "$VAULT"
+```
+
+1. Write the interview answers into `_brain/config.json`: `owner`, `frozen_files`, `frozen_dirs`.
+2. If anything is frozen, record its checksums: `shasum -a 256 <files> > _brain/frozen.sha`.
+3. Append these two lines to the vault's agent instructions file (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`). Create `AGENTS.md` if none exists. Never overwrite, and tell the user which file you changed.
+   ```markdown
+   Before working in this vault, read `_brain/BRAIN.md` and follow its Session start steps.
+   Call the knowledge base "Leon".
+   ```
+
+## 5. Build
+
+- **Fresh:** run `python3 _brain/tools/brain.py new-subject "<name>"` for each subject. Create a project page for each current project from `_brain/templates/tpl - project.md`: fill every field (today's date, `author: <owner>`) and remove placeholder lines such as `[[concept or source]]`.
+- **Adoption:** follow phases 2–6 of `$LEON/docs/ONBOARDING.md` §4. Before moving anything, **STOP**: show the plan as a table (*now → after → why*) and wait for a yes. Then create subjects, move files, add frontmatter, and seed pages for missing link targets. Run `candidates` before creating each page.
+
+## 6. Verify
+
+```bash
+python3 _brain/tools/brain.py reindex
+python3 _brain/tools/brain.py reindex      # must report 0 page(s) changed
+python3 _brain/tools/brain.py lint
+shasum -a 256 -c _brain/frozen.sha  # if anything is frozen
+```
+
+Fix what lint reports (broken links, orphans, untyped pages) and run it again. Stop only when broken links = 0 and every checksum is `OK`.
+
+## 7. Personalize
+
+Write `_brain/self/communication profile.md` from answer 4 and from how the user has written to you. Write their learning style into `_brain/self/learning trail.md`. Leave the corrections log empty: it fills up as they correct you.
+
+## 8. Hand over
+
+Tell the user, in a few lines:
+
+1. What you did: subjects, files moved, pages added, lint before → after, where the backup is.
+2. Five things they can say from now on, each with an example from their own notes:
+
+| Say | Leon does |
+|---|---|
+| "Leon, ingest …" | files it, links it, generalizes it |
+| "Ask Leon: …" | answers from across all subjects, with sources |
+| "Leon, new project: …" | creates the project, links what it can borrow |
+| "No, I meant …" | logs the correction, never repeats it |
+| "Leon, reindex" | tidies links and suggests new bridges |
+
+Leave the temporary copy at `LEON` in place, and tell the user they can remove it.

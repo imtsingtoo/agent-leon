@@ -111,11 +111,14 @@ def is_skipped(path):
     return any(part in SKIP_DIRS for part in rel(path).split(os.sep))
 
 
+AGENT_FILES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}  # agent instructions at the root, not notes
+
+
 def walk_files():
     for d, dirs, files in os.walk(ROOT):
         dirs[:] = [x for x in dirs if not x.startswith(".")]
         for f in files:
-            if f.startswith("."):
+            if f.startswith(".") or (d == ROOT and f in AGENT_FILES):
                 continue
             yield os.path.join(d, f)
 

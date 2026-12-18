@@ -1,5 +1,7 @@
 # Onboarding: from zero to your first interpolation
 
+> **Most people don't need this page.** Tell your agent *"Install Leon from https://github.com/&lt;you&gt;/leon and onboard me. Follow INSTALL.md."* (see the [README](../README.md)). This is the manual, under-the-hood version of the same steps.
+
 For researchers juggling several projects, in one domain or many. About 15 minutes. Starting fresh? Follow §3 and §5. Have existing notes? Follow §3 and §4. All examples are fictional.
 
 ## 1. What you'll have
