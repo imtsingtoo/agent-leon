@@ -70,6 +70,8 @@ Fix what lint reports (broken links, orphans, untyped pages) and run it again. S
 
 Write `_brain/self/communication profile.md` from answer 4 and from how the user has written to you. Write their learning style into `_brain/self/learning trail.md`. Leave the corrections log empty: it fills up as they correct you.
 
+If the vault has highlighted PDFs, run `python3 _brain/tools/brain.py highlights <folder>`. Every highlight counts as important. If it lists several colours with no meanings set, show the user each colour with its sample and ask what it means ("nothing" is a fine answer). Save the answers in `_brain/config.json` → `highlight_colors`. Never guess a colour's meaning.
+
 ## 8. Hand over
 
 Tell the user, in a few lines:

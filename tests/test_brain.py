@@ -326,8 +326,10 @@ class BrainTest(unittest.TestCase):
             hls, _ = brain.read_highlights(pdf, with_text=False)
             self.assertEqual(len(hls), 9, f"objstm={objstm}")
             self.assertEqual([h["page"] for h in hls], [1] * 5 + [2] * 4)
-            self.assertEqual(Counter(h["role"] for h in hls),
-                             Counter({"finding": 3, "anchor": 2, "term": 2, "background": 2}))
+            self.assertEqual({h["role"] for h in hls}, {"important"})  # no meanings until the owner sets them
+            self.assertEqual(Counter(h["colour_name"] for h in hls),
+                             Counter({"red": 3, "blue": 2, "purple": 2, "yellow": 2}))
+            self.assertEqual([c for c, n, smp in brain.colours_to_ask(hls)], ["red", "blue", "purple", "yellow"])
             self.assertEqual(hls[1]["comment"], "Why seared food tastes savoury")
             self.assertEqual(hls[1]["author"], "demo")
 
@@ -362,11 +364,20 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(by_name["Kitchen Chemistry Primer"], 9)
         self.assertEqual(by_name["Maillard reaction"], 2)
 
-    def test_colour_roles_and_pdfpp_links(self):
-        self.assertEqual(brain.classify_color(brain.hex_rgb("#7cc868"))[1], "finding")
-        self.assertEqual(brain.classify_color((0.0, 0.0, 0.0))[1], "unmapped")
+    def test_colour_meanings_only_when_owner_sets_them(self):
+        green = brain.hex_rgb("#7cc868")
+        self.assertEqual(brain.classify_color(green), ("green", "important"))
+        brain.HL_COLORS = [{"name": "green", "hex": "#7cc868", "role": "finding"}]
+        try:
+            self.assertEqual(brain.classify_color(green), ("green", "finding"))
+            self.assertEqual(brain.classify_color(brain.hex_rgb("#ffd000"))[1], "important")
+            hls = [{"colour_name": "green", "text": "a", "comment": ""},
+                   {"colour_name": "yellow", "text": "b", "comment": ""}]
+            self.assertEqual(brain.colours_to_ask(hls), [])  # only one colour left without a meaning
+        finally:
+            brain.HL_COLORS = []
         links = brain.pdfpp_links("> [[Primer.pdf#page=3&selection=1,2,3,4&color=red|Primer, p.3]] Dry surfaces brown faster")
-        self.assertEqual((links[0]["page"], links[0]["role"]), (3, "finding"))
+        self.assertEqual((links[0]["page"], links[0]["role"]), (3, "important"))
         self.assertIn("Dry surfaces brown faster", links[0]["text"])
 
 

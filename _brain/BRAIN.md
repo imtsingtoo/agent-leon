@@ -111,16 +111,11 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 ### 1. Ingest (new paper, meeting, note, idea)
 1. Locate the item: `_brain/inbox/`, a file the owner names, or text pasted in chat.
 2. Pick its subject (ownership rule) and type. Raw material goes to `sources/<Title>/`; meetings and journals go to `episodes/`.
-   - **PDF with highlights:** the owner's highlights are their interest signal; read them first. `brain.py highlights "<pdf or folder>"` lists them (page, colour, role, text, comment; read-only). With the owner's OK, `--write` files them into the source note as a generated **Highlights** block, with page links. Then use them by role (colours → roles are set in `config.json` → `highlight_colors`):
-
-     | Role | Becomes |
-     |---|---|
-     | finding | a dated claim on the concept page it supports, cited to the page (`[[file.pdf#page=N]]`) |
-     | term | a concept or entity seed (run `candidates` first) and an entry in the subject's terms list |
-     | anchor | the structure of the source note (one heading per anchor) |
-     | background | context in the source note only; seed a concept only if the owner needed it explained |
-
-     Note in the [[learning trail]] what the owner tends to highlight (which roles, which topics).
+   - **PDF with highlights:** the owner's highlights are their interest signal; read them first with `brain.py highlights "<pdf or folder>"` (page, colour, text, comment; read-only).
+     - **Highlighted = important.** Don't infer meaning from colour. Each highlight raises the page's interest and becomes a *candidate* claim or term that you propose, cited to its page (`[[file.pdf#page=N]]`); run `candidates` before seeding a concept.
+     - **Several colours, no meanings set:** the tool lists each colour with a sample. Ask the owner what each means; "nothing" is a valid answer. Save the answers in `config.json` → `highlight_colors` (`{"name", "hex", "role"}`). Only then handle a colour by its role.
+     - With the owner's OK, `--write` files the highlights into the source note as a generated **Highlights** block with page links; re-running replaces only that block.
+     - Note in the [[learning trail]] what the owner tends to highlight.
 3. **Dedupe before creating anything.** Run `brain.py candidates "<name>" --gist "<one line>"` and read the top 3–5 pages. Decide for each new idea:
    - **same**: grow that page (add the new name as an alias), don't create a new one;
    - **narrower**: new page with `part-of:` the broader one;

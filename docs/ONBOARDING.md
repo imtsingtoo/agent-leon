@@ -57,7 +57,7 @@ Edit `_brain/config.json`:
 |---|---|
 | `owner` | your name; pages you write carry `author: <owner>` and are never rewritten |
 | `frozen_files` / `frozen_dirs` | anything the agent must never touch (e.g. `work/board.md`, `board_notes`) |
-| `highlight_colors` | your highlight colours → roles (`anchor`, `finding`, `term`, `background`); defaults cover Obsidian PDF++ and macOS Preview |
+| `highlight_colors` | empty by default: every highlight counts as important. Add `{"name", "hex", "role"}` entries only for colours that mean something to you |
 | `stale_days` | how old `last_reviewed` may get before lint flags it |
 
 Append this to an instructions file inside the vault (`AGENTS.md`, `CLAUDE.md`, …), not to a global one such as `~/.claude/CLAUDE.md`:
@@ -260,21 +260,27 @@ python3 _brain/tools/brain.py log-usage --root demo --op query --pages "index;Co
 logged query: 5 page(s) read, ~1438 est. tokens vs ~6284 for the whole brain (77.1% less); subjects: cooking, gardening
 ```
 
-**⑥ Read your highlights.** Researchers highlight what they care about, so Leon reads the colours. The demo paper has nine highlights (blue = anchor, red = finding, purple = term, yellow = background; set your own in `config.json` → `highlight_colors`):
+**⑥ Read your highlights.** Researchers highlight what they care about, so Leon treats every highlight as **important**. Colours mean nothing unless you say so. The demo paper has nine highlights in four colours:
 
 ```bash
-python3 _brain/tools/brain.py highlights "demo/chemistry/sources/Kitchen Chemistry Primer" --root demo --top 4
+python3 _brain/tools/brain.py highlights "demo/chemistry/sources/Kitchen Chemistry Primer" --root demo --top 3
 ```
 ```
-## chemistry/sources/Kitchen Chemistry Primer/Kitchen Chemistry Primer.pdf — 9 highlight(s): finding 3 · anchor 2 · term 2 · background 2
-- p.1 [anchor/blue] 1. Browning  — Section 1
-- p.1 [finding/red] The Maillard reaction joins sugars and amino acids above about 140 degrees C.  — Why seared food tastes savoury
-- p.1 [finding/red] Dry surfaces brown faster, because water holds the surface at 100 degrees C.
-- p.1 [term/purple] Maillard reaction
-- … 5 more (use --top or --json)
+## chemistry/sources/Kitchen Chemistry Primer/Kitchen Chemistry Primer.pdf — 9 highlight(s): important 9
+Colours found, no meanings set (all treated as important). Ask the owner what each colour means, or nothing; save answers in config.json → highlight_colors:
+  - red ×3: “The Maillard reaction joins sugars and amino acids above about 140 degrees C.”
+  - blue ×2: “1. Browning”
+  - purple ×2: “Maillard reaction”
+  - yellow ×2: “Caramelization is the browning of sugar alone, without protein.”
+- p.1 [blue] 1. Browning  — Section 1
+- p.1 [red] The Maillard reaction joins sugars and amino acids above about 140 degrees C.  — Why seared food tastes savoury
+- p.1 [red] Dry surfaces brown faster, because water holds the surface at 100 degrees C.
+- … 6 more (use --top or --json)
 ```
 
-That is read-only. `--write` files them into the paper's note as a generated **Highlights** block, grouped by role, each with a clickable `[[…pdf#page=N]]` link; re-running replaces only that block. The agent then turns findings into cited claims on concept pages and terms into concept seeds (after `candidates`). Highlights also act as an interest signal: `suggest` ranks pairs your highlights point at higher, and the query walk prefers them.
+Because there are several colours, the agent asks you what each one means; "nothing" is a fine answer. Your answers go into `config.json`, e.g. `{"name": "red", "hex": "#ea5252", "role": "finding"}`, and only then does a colour change how a highlight is used. Either way, the agent proposes claims and terms from your highlights, each cited to its page.
+
+That run is read-only. `--write` files the highlights into the paper's note as a generated **Highlights** block, each with a clickable `[[…pdf#page=N]]` link; re-running replaces only that block. Highlights also act as an interest signal: `suggest` ranks pairs your highlights point at higher, and the query walk prefers them.
 
 ```bash
 python3 _brain/tools/brain.py highlights "demo/chemistry/sources/Kitchen Chemistry Primer" --root demo --write
@@ -299,7 +305,7 @@ python3 _brain/tools/brain.py highlights --root demo --top 3
 |---|---|---|
 | You read or meet something | "Leon, ingest this paper / my notes" | `candidates` → decision → ladder → links → log |
 | You have a question | "Ask Leon …" | index → 2-hop walk + patterns → cited answer, cross-subject ideas |
-| You've highlighted a paper | "Leon, read my highlights in …" | `highlights` → findings, terms and anchors filed by colour role; interest ranking |
+| You've highlighted a paper | "Leon, read my highlights in …" | `highlights` → every highlight counts as important; proposes claims and terms; asks what your colours mean if you use several |
 | An idea strikes | "Leon, new project: …" | project page with `borrows-from:` across subjects |
 | It gets something wrong | "No, I meant …" | logged in `self/corrections log.md`, followed from then on |
 | After a batch / weekly | "Leon, reindex" | index, backlinks, pattern instances, bridge candidates |

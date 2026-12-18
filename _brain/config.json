@@ -10,51 +10,5 @@
   ],
   "stale_days": 90,
   "frozen_label": "frozen",
-  "highlight_colors": [
-    {
-      "name": "yellow",
-      "hex": "#ffd000",
-      "role": "background"
-    },
-    {
-      "name": "red",
-      "hex": "#ea5252",
-      "role": "finding"
-    },
-    {
-      "name": "blue",
-      "hex": "#086ddd",
-      "role": "anchor"
-    },
-    {
-      "name": "purple",
-      "hex": "#bb61e5",
-      "role": "term"
-    },
-    {
-      "name": "preview-yellow",
-      "hex": "#facd5a",
-      "role": "background"
-    },
-    {
-      "name": "preview-green",
-      "hex": "#7cc868",
-      "role": "finding"
-    },
-    {
-      "name": "preview-pink",
-      "hex": "#fb5c89",
-      "role": "term"
-    },
-    {
-      "name": "preview-blue",
-      "hex": "#599efa",
-      "role": "anchor"
-    },
-    {
-      "name": "preview-purple",
-      "hex": "#c38dfa",
-      "role": "term"
-    }
-  ]
+  "highlight_colors": []
 }

@@ -44,7 +44,7 @@ Nothing is deleted, your own writing is never rewritten, and nothing leaves your
 |---|---|
 | "Leon, ingest this paper / my notes" | checks what already exists, files it, links it, generalizes it into patterns |
 | "Ask Leon: …" | answers from across all your subjects, citing pages |
-| "Leon, read my highlights in …" | reads the PDF's highlights by colour: findings become claims, terms become concepts, and what you highlight ranks higher |
+| "Leon, read my highlights in …" | treats everything you highlighted as important: proposes claims and terms from it and ranks those pages higher; asks what your colours mean, if you use several |
 | "Leon, new project: …" | creates the project and links what it can borrow from other subjects |
 | "No, I meant …" | logs the correction and follows it from then on |
 | "Leon, reindex" | rebuilds links and suggests bridges you haven't made |

@@ -815,23 +815,9 @@ def cmd_suggest(write=False, top=15):
 HL_START, HL_END = "<!-- highlights:start -->", "<!-- highlights:end -->"
 HL_RE = re.compile(r"^" + re.escape(HL_START) + r"[ \t]*$.*?^" + re.escape(HL_END) + r"[ \t]*$\n?", re.M | re.S)
 MARKUP = ("Highlight", "Underline", "Squiggly", "StrikeOut")
-DEFAULT_HL_COLORS = [  # Obsidian PDF++ default palette, then macOS Preview's highlight colours
-    {"name": "yellow", "hex": "#ffd000", "role": "background"},
-    {"name": "red", "hex": "#ea5252", "role": "finding"},
-    {"name": "blue", "hex": "#086ddd", "role": "anchor"},
-    {"name": "purple", "hex": "#bb61e5", "role": "term"},
-    {"name": "preview-yellow", "hex": "#facd5a", "role": "background"},
-    {"name": "preview-green", "hex": "#7cc868", "role": "finding"},
-    {"name": "preview-pink", "hex": "#fb5c89", "role": "term"},
-    {"name": "preview-blue", "hex": "#599efa", "role": "anchor"},
-    {"name": "preview-purple", "hex": "#c38dfa", "role": "term"},
-]
-HL_ROLES = {
-    "anchor": "structure: headings and the claim each section makes",
-    "finding": "key findings and conclusions → claims on concept pages",
-    "term": "key terms → concept seeds and the terms list",
-    "background": "context and definitions you needed",
-}
+DEFAULT_HL_COLORS = []  # no meanings until the owner defines them, e.g.
+# [{"name": "green", "hex": "#7cc868", "role": "finding"}, {"name": "yellow", "hex": "#facd5a", "role": "background"}]
+DEFAULT_ROLE = "important"  # highlighted = probably important; colours mean nothing unless the owner says so
 PDF_WS, PDF_DELIM = b" \t\r\n\x00\x0c", b"()<>[]{}/%"
 
 
@@ -1047,13 +1033,44 @@ def rgb_hex(c):
     return "#" + "".join(f"{max(0, min(255, round(x * 255))):02x}" for x in c)
 
 
-def classify_color(rgb):
-    """Nearest configured colour → (name, role). Unmapped if nothing is reasonably close."""
+def colour_family(rgb):
+    """Plain colour name for asking the owner ("green", "pink", ...)."""
     if not rgb:
-        return "none", "unmapped"
+        return "none"
+    import colorsys
+    h, l, sat = colorsys.rgb_to_hls(*rgb)
+    if sat < 0.15 or l < 0.1 or l > 0.95:
+        return "grey"
+    deg = h * 360
+    for limit, name in ((15, "red"), (40, "orange"), (70, "yellow"), (165, "green"), (195, "cyan"),
+                        (255, "blue"), (290, "purple"), (350, "pink"), (360, "red")):
+        if deg < limit:
+            return name
+    return "red"
+
+
+def classify_color(rgb):
+    """→ (colour name, role). The role is the owner's own meaning for that colour, if they set one in
+    config.json → highlight_colors; otherwise every highlight is simply 'important'. Never guessed."""
+    fam = colour_family(rgb)
+    if not rgb or not HL_COLORS:
+        return fam, DEFAULT_ROLE
     best = min(HL_COLORS, key=lambda e: sum((a - b) ** 2 for a, b in zip(rgb, hex_rgb(e["hex"]))))
     dist = sum((a - b) ** 2 for a, b in zip(rgb, hex_rgb(best["hex"]))) ** 0.5
-    return (best["name"], best["role"]) if dist <= 0.6 else (rgb_hex(rgb), "unmapped")
+    return (best.get("name") or fam, best.get("role") or DEFAULT_ROLE) if dist <= 0.15 else (fam, DEFAULT_ROLE)
+
+
+def colours_to_ask(hls):
+    """Colours with no meaning set by the owner, when there are 2+ of them: [(colour, count, sample)]."""
+    named = {e.get("name") for e in HL_COLORS}
+    groups = defaultdict(list)
+    for h in hls:
+        if h["colour_name"] not in named:
+            groups[h["colour_name"]].append(h)
+    if len(groups) < 2:
+        return []
+    return [(c, len(g), next((x["text"] or x["comment"] for x in g if x["text"] or x["comment"]), ""))
+            for c, g in sorted(groups.items(), key=lambda kv: -len(kv[1]))]
 
 
 def _gs_text(path, pages):
@@ -1257,13 +1274,13 @@ def pdfpp_links(text):
         if "selection" not in params and "annotation" not in params and "color" not in params:
             continue
         col = params.get("color", "")
-        role = next((e["role"] for e in HL_COLORS if e["name"].lower() == col.lower()), None)
+        role = next((e.get("role") for e in HL_COLORS if e.get("name", "").lower() == col.lower()), None)
         if role is None and re.fullmatch(r"[0-9a-fA-F]{6}|#[0-9a-fA-F]{6}", col):
             role = classify_color(hex_rgb(col))[1]
         line = text[text.rfind("\n", 0, m.start()) + 1:text.find("\n", m.end()) % (len(text) + 1)]
         quote = re.sub(r"^[>\s]*", "", PDFPP_RE.sub("", line)).strip()
         out.append({"file": m.group(1), "page": int(params.get("page", 0) or 0), "color": col,
-                    "role": role or "unmapped", "label": m.group(3) or "", "text": quote})
+                    "role": role or DEFAULT_ROLE, "label": m.group(3) or "", "text": quote})
     return out
 
 
@@ -1327,14 +1344,14 @@ def render_highlights(pdf_path, hls, note=""):
              f"{len(hls)} highlight(s). Re-running replaces only this block._"]
     if note:
         lines.append(f"_{note}_")
-    order = [r for r in HL_ROLES] + ["unmapped"]
-    for role in sorted({h["role"] for h in hls}, key=lambda r: order.index(r) if r in order else 99):
+    for role in sorted({h["role"] for h in hls}, key=lambda r: (r != DEFAULT_ROLE, r)):
         group = [h for h in hls if h["role"] == role]
         lines += ["", f"### {role.capitalize()} ({len(group)})"]
         for h in group:
             quote = h["text"] or (f"({h['kind'].lower()}, text not extracted)" if h.get("kind") else "")
             why = f" — {h['comment']}" if h["comment"] and h["comment"] != h["text"] else ""
-            lines.append(f"- “{quote}” [[{fn}#page={h['page']}|p.{h['page']}]]{why}")
+            col = f" ({h['colour_name']})" if role == DEFAULT_ROLE and h["colour_name"] not in ("none", "") else ""
+            lines.append(f"- “{quote}” [[{fn}#page={h['page']}|p.{h['page']}]]{col}{why}")
     lines.append(HL_END)
     return "\n".join(lines) + "\n"
 
@@ -1401,7 +1418,10 @@ def cmd_highlights(target, as_json=False, write=False, top=15):
             hls, note = read_highlights(f)
         total += len(hls)
         entry = {"file": rel(f), "count": len(hls), "by_role": dict(Counter(h["role"] for h in hls)),
-                 "note": note, "highlights": hls}
+                 "by_colour": dict(Counter(h["colour_name"] for h in hls)), "note": note, "highlights": hls}
+        ask = colours_to_ask(hls)
+        if ask:
+            entry["ask_owner"] = [{"colour": c, "count": n, "sample": smp} for c, n, smp in ask]
         sn = source_note_for(f) if f.lower().endswith(".pdf") else None
         if sn:
             linked = pdfpp_links(read(sn))
@@ -1423,9 +1443,14 @@ def cmd_highlights(target, as_json=False, write=False, top=15):
         print(f"\n## {e['file']} — {e['count']} highlight(s)" + (f": {roles}" if roles else ""))
         if e["note"]:
             print(f"_{e['note']}_")
+        if e.get("ask_owner"):
+            print("Colours found, no meanings set (all treated as important). Ask the owner what each colour "
+                  "means, or nothing; save answers in config.json → highlight_colors:")
+            for a in e["ask_owner"]:
+                print(f"  - {a['colour']} ×{a['count']}: “{a['sample'][:80]}”")
         for h in e["highlights"][:top]:
             txt = h["text"] or "(no text)"
-            print(f"- p.{h['page']} [{h['role']}/{h['colour_name']}] {txt[:140]}"
+            print(f"- p.{h['page']} [{h['colour_name']}{'' if h['role'] == DEFAULT_ROLE else ' = ' + h['role']}] {txt[:140]}"
                   + (f"  — {h['comment'][:80]}" if h["comment"] and h["comment"] != h["text"] else ""))
         if e["count"] > top:
             print(f"- … {e['count'] - top} more (use --top or --json)")
