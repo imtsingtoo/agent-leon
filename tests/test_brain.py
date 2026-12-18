@@ -147,7 +147,7 @@ class BrainTest(unittest.TestCase):
         page(self.root, "chem/concepts/Emulsions.md", "x\n")
         page(self.root, "cook/concepts/Vinaigrette.md", "this is basically one of those emulsions\n")
         brain.configure(self.root)
-        names = {(a.name, b.name) for a, b, _, _ in brain.candidates()}
+        names = {(a.name, b.name) for a, b, *_ in brain.bridge_candidates()}
         self.assertTrue({("Vinaigrette", "Emulsions"), ("Emulsions", "Vinaigrette")} & names)
 
     def test_corrections_lint(self):
@@ -219,6 +219,71 @@ class BrainTest(unittest.TestCase):
         brain.log_usage("query", ["A"])
         run(brain.cmd_reindex)
         self.assertFalse(os.path.exists(os.path.join(self.root, "_brain", "metrics")))
+
+
+    # ---- abstraction, dedupe, similar-not-exact
+    def test_candidates_rank_existing_page_first(self):
+        page(self.root, "chem/concepts/Fermentation.md", "Yeasts and bacteria eat sugars and make acids and gas.\n",
+             {"type": "concept", "subject": "chem", "author": "owner", "gist": "microbes convert sugars"})
+        page(self.root, "cook/concepts/Searing.md", "High heat browns the surface of meat.\n")
+        page(self.root, "music/concepts/Counterpoint.md", "Independent melodic lines played together.\n")
+        brain.configure(self.root)
+        rows = brain.lookup_candidates("fermentation", gist="sugars turned into acid by yeast")
+        self.assertEqual(rows[0][4].name, "Fermentation")
+        self.assertGreater(rows[0][0], rows[1][0])
+        rows = brain.lookup_candidates("Fermentaton")      # typo still matches by name
+        self.assertEqual(rows[0][4].name, "Fermentation")
+
+    def test_near_duplicate_lint(self):
+        page(self.root, "chem/concepts/Maillard reaction.md", "Browning of sugars and amino acids under heat.\n")
+        page(self.root, "cook/concepts/Maillard reactions.md", "Browning of sugars and amino acids under heat.\n")
+        page(self.root, "music/concepts/Counterpoint.md", "Independent melodic lines played together.\n")
+        brain.configure(self.root)
+        pairs = {(a.name, b.name) for a, b, *_ in brain.near_duplicates()}
+        self.assertEqual(len(pairs), 1)
+        self.assertIn("Maillard reaction", next(iter(pairs)))
+        page(self.root, "cook/concepts/Maillard reactions.md", "Same as [[Maillard reaction]].\n")
+        brain.configure(self.root)
+        self.assertEqual(brain.near_duplicates(), [])     # linked pairs are not flagged
+
+    def test_pattern_instances_block(self):
+        pat = page(self.root, "_brain/patterns/Slow transformation by microbes.md", "A culture slowly converts a substrate.\n",
+                   {"type": "pattern", "subject": "global", "author": "assistant"})
+        page(self.root, "chem/concepts/Fermentation.md", "x\n",
+             {"type": "concept", "subject": "chem", "author": "owner",
+              "instance-of": '"[[Slow transformation by microbes]]"'})
+        page(self.root, "garden/concepts/Composting.md", "y\n",
+             {"type": "concept", "subject": "garden", "author": "owner",
+              "instance-of": '"[[Slow transformation by microbes]]"'})
+        brain.configure(self.root)
+        run(brain.cmd_reindex)
+        text = readf(pat)
+        block = text[text.index("<!-- instances:start -->"):text.index("<!-- instances:end -->")]
+        self.assertIn("**chem**: [[Fermentation]]", block)
+        self.assertIn("**garden**: [[Composting]]", block)
+        self.assertIn("A culture slowly converts a substrate.", text)   # hand-written body intact
+        before = snapshot(self.root)
+        run(brain.cmd_reindex)
+        self.assertEqual(before, snapshot(self.root))
+        rows = brain.bridge_candidates()
+        self.assertTrue(any({a.name, b.name} == {"Fermentation", "Composting"} and pt == 1
+                            for a, b, sc, st, lx, pt, why in rows))
+        self.assertIn("Slow transformation by microbes", readf(os.path.join(self.root, "_brain", "index.md")))
+
+    def test_analogous_to_parsing_and_lint(self):
+        page(self.root, "chem/concepts/Maillard reaction.md", "x\n")
+        p = page(self.root, "cook/concepts/Caramelization.md", "Sugar browns.\n",
+                 {"type": "concept", "subject": "cook", "author": "owner",
+                  "analogous-to": '"[[Maillard reaction]]"'})
+        brain.configure(self.root)
+        pg = brain.Page(p)
+        self.assertEqual(brain.fm_link_targets(pg, "analogous-to"), ["Maillard reaction"])
+        self.assertIn("Maillard reaction", pg.links)          # counts as a real link
+        self.assertIn("cook/concepts/Caramelization.md", run(brain.cmd_lint).split("analogous-to without")[1])
+        page(self.root, "cook/concepts/Caramelization.md", "Sugar browns.\n- alike: heat\n- differs: no amino acids\n",
+             {"type": "concept", "subject": "cook", "author": "owner", "analogous-to": '"[[Maillard reaction]]"'})
+        brain.configure(self.root)
+        self.assertNotIn("Caramelization", run(brain.cmd_lint).split("analogous-to without")[1])
 
 
 if __name__ == "__main__":

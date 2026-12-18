@@ -17,10 +17,12 @@ last_reviewed: 2026-01-15
 
 ## Projects
 - [[Better weeknight steak]] `active`
+- [[Sourdough project]] `active`
 
 ## Concepts
 - [[Searing]]
 - [[Vinaigrette]]
+- [[Caramelization]]
 
 ## Entities
 - [[Cast iron skillet]]

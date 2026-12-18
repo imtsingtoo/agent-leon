@@ -51,6 +51,7 @@ last_reviewed: 2026-01-01
 | Entity memory | people, tools, datasets, places | `entities/` |
 | Sensory input | raw material, never edited | `sources/` (one folder per paper/book/video: file + reading note) |
 | Association cortex | many memories combined into understanding | `syntheses/` |
+| Schemas (abstraction) | domain-free shapes shared by many memories | `_brain/patterns/` |
 | Prefrontal (goals, plans) | what you're building and what it draws on | `projects/` |
 | Synapses | typed, weighted connections | `[[wikilinks]]` + typed relation properties |
 | Working memory | what you're doing right now | your task board (frozen; the brain only reads it) |
@@ -64,7 +65,7 @@ last_reviewed: 2026-01-01
 
 ```
 <brain root>/
-├─ _brain/            BRAIN.md, config.json, index.md, log.md, bridges.md, self/, inbox/, templates/, tools/brain.py
+├─ _brain/            BRAIN.md, config.json, index.md, log.md, bridges.md, patterns/, self/, inbox/, templates/, metrics/, tools/brain.py
 └─ <subject>/         one folder per interest (create with `brain.py new-subject NAME`)
    ├─ <subject> hub.md
    ├─ projects/  concepts/  entities/  sources/  episodes/  syntheses/
@@ -77,7 +78,7 @@ last_reviewed: 2026-01-01
 ## Page format
 
 ```yaml
-type: concept | entity | source | episode | synthesis | hub | project | self
+type: concept | entity | source | episode | synthesis | hub | project | pattern | self
 subject: cooking                # folder that owns it, or global
 author: owner | assistant       # who wrote the body ("owner" = value in config.json)
 status: seed | growing | evergreen    # projects: idea | active | paused | done
@@ -90,6 +91,8 @@ contradicts: []
 part-of: []
 used-in: []
 prerequisite-for: []
+instance-of: []                 # the domain-free pattern(s) this is a case of
+analogous-to: []                # similar-not-identical idea elsewhere; body needs "alike:" and "differs:" lines
 borrows-from: []                # projects: ideas/papers/tools applied, from any subject
 outputs: []                     # projects: what it produced
 created: YYYY-MM-DD
@@ -108,23 +111,34 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 ### 1. Ingest (new paper, meeting, note, idea)
 1. Locate the item: `_brain/inbox/`, a file the owner names, or text pasted in chat.
 2. Pick its subject (ownership rule) and type. Raw material goes to `sources/<Title>/`; meetings and journals go to `episodes/`.
-3. Check the name is unique vault-wide. If a page with that name or alias exists, **grow it** rather than creating a new one: keep the file name, add the full title as an alias, and replace any seed callout.
+3. **Dedupe before creating anything.** Run `brain.py candidates "<name>" --gist "<one line>"` and read the top 3–5 pages. Decide for each new idea:
+   - **same**: grow that page (add the new name as an alias), don't create a new one;
+   - **narrower**: new page with `part-of:` the broader one;
+   - **analogous**: new page with `analogous-to:` and "alike:" / "differs:" lines;
+   - **new**: nothing close exists.
+
+   Record the decision and the candidates in [[log]].
 4. Write the page with frontmatter.
 5. Update every concept, entity, method or person it touches (append a dated, cited bullet), or create a seed page. Add typed relations where they are clear.
-6. If it contradicts a page, don't overwrite: add `contradicts:` and a dated note on both, and tell the owner.
-7. If it joins two subjects, add a [[bridges]] line. Add new pages to their subject hub.
-8. If it is the owner's own note or came from a learning session, add a [[learning trail]] entry. If it relates to a project, update that project's `borrows-from:` and log.
-9. Update `updated` and `last_reviewed` on every page you touched.
-10. Move the inbox file to its home (don't delete it), append to [[log]], and run `brain.py reindex`.
-11. Suggest (never make) changes to frozen files, such as new tasks for the board.
-12. **Log usage:** `brain.py log-usage --op ingest --pages "<pages you actually read>" --written "<pages you wrote>" --new-links N --summary "<item>"`.
+6. **Climb the abstraction ladder** for each new idea:
+   - **instance**: the specific case (this source, this setup), which stays in the source, episode or project;
+   - **concept**: the general mechanism, on a concept page in the subject that owns it;
+   - **pattern**: the domain-free shape, in `_brain/patterns/`. Link the concept with `instance-of:`. Run `candidates` on the pattern too. Create a pattern only when it has instances in 2+ places; until then, note it as a candidate in the log.
+7. If it contradicts a page, don't overwrite: add `contradicts:` and a dated note on both, and tell the owner.
+8. If it joins two subjects, add a [[bridges]] line. Add new pages to their subject hub.
+9. If it is the owner's own note or came from a learning session, add a [[learning trail]] entry. If it relates to a project, update that project's `borrows-from:` and log.
+10. Update `updated` and `last_reviewed` on every page you touched.
+11. Move the inbox file to its home (don't delete it), append to [[log]], and run `brain.py reindex`.
+12. Suggest (never make) changes to frozen files, such as new tasks for the board.
+13. **Log usage:** `brain.py log-usage --op ingest --pages "<pages you actually read>" --written "<pages you wrote>" --new-links N --summary "<item>"`.
 
 ### 2. Query (answer from the brain)
 1. Read [[index]], then the relevant hubs.
 2. Spreading activation: open the best-matching pages, then follow links and backlinks **two hops** out, preferring typed relations and evergreen or high-confidence pages.
-3. Answer with citations to pages. Say what is seed or low confidence.
-4. Offer to file a durable answer as a `syntheses/` page.
-5. **Log usage:** `brain.py log-usage --op query --pages "<every page you actually read, index included>" --hops N --summary "<short question>"`. List only pages you really opened; the tool computes the token estimates.
+3. **Interpolate:** from each page you hit, follow `instance-of:` to its pattern and `analogous-to:` links, and look at sibling instances in *other* subjects. Propose concrete transfers ("X in subject A suggests trying Y here").
+4. Answer with citations to pages. Say what is seed or low confidence.
+5. Offer to file a durable answer as a `syntheses/` page.
+6. **Log usage:** `brain.py log-usage --op query --pages "<every page you actually read, index included>" --hops N --summary "<short question>"`. List only pages you really opened; the tool computes the token estimates.
 
 ### 3. Reindex ("sleep", after a batch of work or weekly)
 1. Replay [[log]] since the last reindex.
@@ -172,4 +186,4 @@ The design makes claims (index-first retrieval reads less, links make subjects m
 
 ## Tool
 
-`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex`, `lint`, `links`, `stats [--csv DIR] [--pages-table]`, `suggest [--write] [--top N]`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`.
+`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]`, `suggest [--write] [--top N]`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`.

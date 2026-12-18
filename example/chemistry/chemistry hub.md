@@ -19,6 +19,7 @@ last_reviewed: 2026-01-15
 - [[Maillard reaction]]
 - [[Emulsions]]
 - [[pH]]
+- [[Fermentation]]
 
 ## Sources
 - [[Kitchen Chemistry Primer]]

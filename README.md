@@ -45,6 +45,8 @@ flowchart TB
       ENT[entities] --> SYN
       PRJ[projects] -- borrows-from --> CON
     end
+    PAT[patterns<br/>domain-free]
+    CON -- instance-of --> PAT
   end
   T[brain.py] -- backlinks · index · lint · suggest · metrics --> G
 ```
@@ -56,8 +58,9 @@ flowchart TB
 | concept / entity | semantic | one idea, person, tool or dataset per page |
 | synthesis | association | reviews, comparisons, conclusions |
 | project | goals | a project and what it borrows |
+| pattern | schema | a domain-free abstraction shared by concepts in 2+ subjects |
 
-Typed relations in frontmatter: `supports` · `contradicts` · `part-of` · `used-in` · `prerequisite-for` · `borrows-from`. Every page records its `author` (human or agent) and a `status` (seed → growing → evergreen).
+Typed relations in frontmatter: `supports` · `contradicts` · `part-of` · `used-in` · `prerequisite-for` · `borrows-from` · `instance-of` · `analogous-to`. Every page records its `author` (human or agent) and a `status` (seed → growing → evergreen).
 
 ## 3. How it works
 
@@ -73,10 +76,10 @@ flowchart LR
 
 | Operation | What happens |
 |---|---|
-| **Ingest** | File the item; create or update every concept and entity it touches; link across subjects; flag contradictions |
+| **Ingest** | Run `candidates` first (same / narrower / analogous / new); file the item; climb the ladder instance → concept → pattern; link across subjects; flag contradictions |
 | **Query** | Index → two link hops out across subjects → cited answer, optionally saved as a synthesis |
 | **Reindex** | Merge duplicates, promote mature pages, rebuild backlinks and the index, refresh bridge candidates |
-| **Lint** | Report broken or ambiguous links, orphans, duplicate names, stale and seed pages |
+| **Lint** | Report broken or ambiguous links, orphans, near-duplicates, thin patterns, stale and seed pages |
 | **Capture** | Log each correction verbatim as a rule; every session reads the log first |
 
 ## 4. Interpolation and idea generation
@@ -85,6 +88,7 @@ flowchart LR
 flowchart LR
   subgraph cook["cooking"]
     P1[Sourdough project]
+    CA((Caramelization))
   end
   subgraph chem["chemistry"]
     MR((Maillard reaction))
@@ -92,16 +96,24 @@ flowchart LR
   end
   subgraph garden["gardening"]
     P2[Compost project]
+    CP((Composting))
   end
+  PT{{"pattern: slow transformation by microbes"}}
   P1 -- borrows-from --> MR
   P1 -- borrows-from --> FE
+  P2 -- borrows-from --> CP
+  FE -- instance-of --> PT
+  CP -- instance-of --> PT
+  CA -. analogous-to .- MR
   P2 -. suggested bridge .-> FE
 ```
 
 1. **Shared concepts**: an idea lives once, in its home subject, and progress on it reaches every project that borrows it.
 2. **Typed paths**: the agent can reason in chains ("A is a prerequisite for B, which is used in C").
-3. **Suggested bridges**: `brain.py suggest` scores unlinked pairs across subjects by shared neighbours (Adamic-Adar) and by unlinked mentions. You confirm the real ones.
-4. **Contextual queries**: a two-hop walk from inside one project pulls in findings from the others. That is where new ideas come from.
+3. **Abstraction**: concepts climb to domain-free patterns (`instance-of`). Ideas that share a pattern are linked even when their wording and fields differ.
+4. **Similar, not identical**: `analogous-to` records near-matches, with what is alike and what differs.
+5. **Suggested bridges**: `brain.py suggest` scores unlinked cross-subject pairs on three signals, shown separately: structure (shared neighbours, Adamic-Adar), text (TF-IDF), and shared patterns. You confirm the real ones.
+6. **Contextual queries**: a two-hop walk from inside one project, plus its patterns' other instances, pulls in findings from the others. That is where new ideas come from.
 
 ## 5. Advantages
 
@@ -136,8 +148,9 @@ vault/
 
 | Command | Purpose |
 |---|---|
-| `reindex` | rebuild the index, backlinks and bridge candidates (safe to repeat) |
+| `reindex` | rebuild the index, backlinks, pattern instances and bridge candidates (safe to repeat) |
 | `lint` | health report |
+| `candidates NAME [--gist ...]` | existing pages that may already cover a new idea (run before creating) |
 | `suggest [--top N]` | candidate cross-subject links |
 | `stats [--csv DIR]` | usage and growth metrics |
 | `log-usage …` | record a query or ingest |

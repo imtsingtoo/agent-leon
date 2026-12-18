@@ -7,6 +7,7 @@ Usage (run from anywhere; add --dry-run to any command to write nothing):
     python3 _brain/tools/brain.py links     # list every broken link (used for before/after baselines)
     python3 _brain/tools/brain.py suggest   # candidate cross-subject links (--write puts them in bridges.md)
     python3 _brain/tools/brain.py new-subject "NAME"   # scaffold a subject folder + hub
+    python3 _brain/tools/brain.py candidates "NAME" [--gist ...]   # existing pages that may already cover NAME
     python3 _brain/tools/brain.py stats     # usage metrics + graph growth (--csv DIR to export, --pages-table for counts)
     python3 _brain/tools/brain.py log-usage --op query --pages "A;B" --summary "..."   # record one operation
     Options: --root DIR (folder containing _brain/), --vault DIR (Obsidian vault root), --dry-run
@@ -85,7 +86,7 @@ def write_file(path, text):
 
 
 BRAIN_TYPES = ("self", "hub", "concept", "entity", "source", "episode", "synthesis",
-               "note", "moc", "project", "schema", "log", "index")
+               "note", "moc", "project", "pattern", "schema", "log", "index")
 NO_BACKLINK_FILES = {"index.md", "log.md"}  # inside _brain/
 
 BL_START, BL_END = "<!-- backlinks:start -->", "<!-- backlinks:end -->"
@@ -172,11 +173,15 @@ CAND_START, CAND_END = "<!-- candidates:start -->", "<!-- candidates:end -->"
 CAND_RE = re.compile(r"^" + re.escape(CAND_START) + r"[ \t]*$.*?^" + re.escape(CAND_END) + r"[ \t]*$", re.M | re.S)
 
 
+INST_START, INST_END = "<!-- instances:start -->", "<!-- instances:end -->"
+INST_RE = re.compile(r"^" + re.escape(INST_START) + r"[ \t]*$.*?^" + re.escape(INST_END) + r"[ \t]*$\n?", re.M | re.S)
+
+
 def strip_generated(body):
-    """Drop generated regions (Backlinks block, bridge candidates) so they never feed the graph."""
+    """Drop generated regions (Backlinks, bridge candidates, pattern instances) so they never feed the graph."""
     b = find_block(body)
     body = body[:b[0]] if b else body
-    return CAND_RE.sub("", body)
+    return INST_RE.sub("", CAND_RE.sub("", body))
 
 
 def extract_links(text):
@@ -353,6 +358,7 @@ def cmd_reindex():
     # Index first: it links every page, so backlinks computed afterwards are final in one pass.
     pages, names, _ = load()
     write_index(pages, names)
+    write_instances()
     pages, names, aliases, by_path, inbound, broken = graph()
     changed = 0
     for pg in pages:
@@ -385,14 +391,18 @@ TYPE_ORDER = ["hub", "project", "concept", "entity", "source", "episode", "synth
 def write_index(pages, names):
     groups = defaultdict(lambda: defaultdict(list))
     for pg in pages:
-        if is_skipped(pg.path) or rel(pg.path).startswith("_brain" + os.sep):
+        if is_skipped(pg.path):
+            continue
+        if rel(pg.path).startswith("_brain" + os.sep):
+            if pg.type == "pattern":
+                groups["patterns (domain-free)"]["pattern"].append(pg)
             continue
         t = pg.type or (CFG["frozen_label"] if is_protected(pg.path) else "untyped")
         groups[pg.subject][t].append(pg)
     out = [IX_START, ""]
     out.append(f"_Generated {datetime.date.today().isoformat()} by `brain.py reindex` "
                f"from page frontmatter. Edit the pages, not this list._")
-    for subj in sorted(groups, key=lambda s: (s == "_root", s.lower())):
+    for subj in sorted(groups, key=lambda s: (s.startswith("patterns"), s == "_root", s.lower())):
         out += ["", f"## {subj}"]
         types = groups[subj]
         for t in sorted(types, key=lambda x: (TYPE_ORDER.index(x) if x in TYPE_ORDER else 99, x)):
@@ -472,6 +482,20 @@ def cmd_lint():
     section("Corrections log entries missing Rule or Scope", corr)
     section(f"Pages missing `author: {OWNER}|assistant`", sorted(noauthor))
     section("Untyped pages (no `type:` frontmatter)", sorted(untyped))
+    section("Possible near-duplicates (similar name and text, not linked: merge, alias, part-of or analogous-to?)",
+            [f"{a.name} ({a.subject}) ~ {b.name} ({b.subject}) — score {sc:.2f} (name {ns:.2f}, text {lx:.2f})"
+             for a, b, sc, ns, lx in near_duplicates()])
+    inst = instances_by_pattern()
+    section("Patterns with fewer than 2 instances (a pattern needs evidence from 2+ places)",
+            sorted(f"{rel(pg.path)} ({len(inst.get(pg.path, []))})" for pg in pages
+                   if scanned(pg) and pg.type == "pattern" and len(inst.get(pg.path, [])) < 2))
+    bad_an = []
+    for pg in pages:
+        if scanned(pg) and fm_link_targets(pg, "analogous-to"):
+            body = strip_generated(pg.body).lower()
+            if "alike:" not in body or "differs:" not in body:
+                bad_an.append(rel(pg.path))
+    section("analogous-to without 'alike:' and 'differs:' lines in the body", sorted(bad_an))
 
 
 # ---------------------------------------------------------------- suggest (interpolation)
@@ -479,12 +503,138 @@ GENERIC_TYPES = ("hub", "schema", "self", "index", "log")
 GLOBAL_SUBJECTS = ("global", "_root", "_brain")
 
 
-def candidates(top=15):
-    """Candidate cross-subject connections that are not linked yet.
-    Score = Adamic-Adar over shared neighbours (a shared rare neighbour counts more than a
-    popular one) + 1.0 per unlinked mention of the other page's name in the body."""
-    import math
-    pages, names, aliases, by_path, inbound, broken = graph()
+# ---------------------------------------------------------------- similarity (stdlib TF-IDF + difflib)
+STOPWORDS = set("""a an the and or of to in on for with by from as at is are was were be been being it its this
+that these those into over under than then so not no via per vs we you i our your their can may might will
+would should could also more most less such each other any all some one two how what when where which who
+why using use used based new page see note notes""".split())
+TOKEN_RE = re.compile(r"[a-z0-9]+")
+CONTENT_TYPES = ("concept", "entity", "source", "synthesis", "project", "pattern", "episode", "note", "moc")
+
+
+def tokens(text):
+    out = []
+    for t in TOKEN_RE.findall(text.lower()):
+        if t in STOPWORDS or len(t) < 2:
+            continue
+        if len(t) > 4 and t.endswith("s") and not t.endswith("ss"):
+            t = t[:-1]
+        out.append(t)
+    return out
+
+
+def aliases_of(pg):
+    al = pg.fm.get("aliases")
+    return [a for a in (al if isinstance(al, list) else [al] if al else []) if isinstance(a, str)]
+
+
+def summary_text(pg, chars=800):
+    """Title + aliases + gist + first prose of the body: what a page is *about*."""
+    body = LINK_RE.sub(lambda m: m.group(1).split("|")[-1], FENCE_RE.sub("", strip_generated(pg.body)))
+    prose = " ".join(l.strip() for l in body.splitlines()
+                     if l.strip() and not l.lstrip().startswith(("#", "|", "<!--", "---")))
+    g = pg.fm.get("gist") if isinstance(pg.fm.get("gist"), str) else ""
+    return " ".join([pg.name, pg.name, " ".join(aliases_of(pg)), g, prose[:chars]])
+
+
+class Tfidf:
+    def __init__(self, docs):
+        import math
+        self.n = len(docs)
+        df = defaultdict(int)
+        for toks in docs.values():
+            for t in set(toks):
+                df[t] += 1
+        self.idf = {t: math.log((1 + self.n) / (1 + d)) + 1 for t, d in df.items()}
+        self.vecs = {k: self.vec(v) for k, v in docs.items()}
+
+    def vec(self, toks):
+        import math
+        tf = defaultdict(float)
+        for t in toks:
+            tf[t] += 1
+        v = {t: c * self.idf.get(t, math.log(1 + self.n) + 1) for t, c in tf.items()}
+        norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        return {t: x / norm for t, x in v.items()}
+
+    @staticmethod
+    def cos(a, b):
+        if len(a) > len(b):
+            a, b = b, a
+        return sum(x * b.get(t, 0.0) for t, x in a.items())
+
+
+def name_sim(q, pg):
+    import difflib
+    q = q.lower().strip()
+    return max(difflib.SequenceMatcher(None, q, n.lower()).ratio() for n in [pg.name] + aliases_of(pg))
+
+
+def fm_link_targets(pg, key):
+    v = pg.fm.get(key)
+    out = []
+    for x in (v if isinstance(v, list) else [v] if isinstance(v, str) and v else []):
+        m = LINK_RE.search(x)
+        t = (m.group(1) if m else x).split("|")[0].split("#")[0].strip()
+        if t:
+            out.append(t)
+    return out
+
+
+def instances_by_pattern(pages=None, names=None, aliases=None):
+    """pattern path -> [instance pages] from every page's `instance-of:`."""
+    if pages is None:
+        pages, names, aliases = load()
+    out = defaultdict(list)
+    for pg in pages:
+        if not scanned(pg):
+            continue
+        for t in fm_link_targets(pg, "instance-of"):
+            r = resolve(t, names, aliases)
+            if r:
+                out[r].append(pg)
+    return out
+
+
+def similarity_space(pages):
+    elig = [pg for pg in pages if scanned(pg) and pg.type in CONTENT_TYPES and not is_protected(pg.path)
+            and (pg.type == "pattern" or not rel(pg.path).startswith("_brain" + os.sep))]
+    return elig, Tfidf({pg.path: tokens(summary_text(pg)) for pg in elig})
+
+
+def lookup_candidates(query, gist="", pattern=None, top=8):
+    """Rank existing pages that might already cover `query`: before creating a page, look here."""
+    pages, names, aliases = load()
+    elig, tf = similarity_space(pages)
+    qv = tf.vec(tokens(f"{query} {query} {gist}"))
+    pat = resolve(pattern, names, aliases) if pattern else None
+    inst = instances_by_pattern(pages, names, aliases) if pat else {}
+    out = []
+    for pg in elig:
+        ns, lx = name_sim(query, pg), Tfidf.cos(qv, tf.vecs[pg.path])
+        pb = 1.0 if pat and pg in inst.get(pat, []) else 0.0
+        sc = 0.5 * ns + 0.5 * lx + 0.2 * pb
+        out.append((sc, ns, lx, pb, pg))
+    out.sort(key=lambda x: (-x[0], x[4].name.lower()))
+    return out[:top]
+
+
+def cmd_candidates(query, gist="", pattern=None, top=8):
+    rows = lookup_candidates(query, gist, pattern, top)
+    print(f"# candidates for {query!r} — decide: same (grow it / alias) · narrower (part-of) · "
+          f"analogous (analogous-to) · new page")
+    for sc, ns, lx, pb, pg in rows:
+        print(f"{sc:5.2f}  name {ns:.2f}  text {lx:.2f}" + (f"  pattern {pb:.0f}" if pattern else "")
+              + f"  {pg.name} ({pg.type}, {pg.subject})")
+    log_usage("candidates", agent="brain.py", tool_run=True, summary=query,
+              notes="top: " + "; ".join(f"{pg.name} {sc:.2f}" for sc, _, _, _, pg in rows[:5]))
+
+
+def linked(a, b, nbr):
+    return b.path in nbr.get(a.path, ()) or a.path in nbr.get(b.path, ())
+
+
+def neighbours(pages, names, aliases, by_path):
     nbr = defaultdict(set)
     for pg in pages:
         if not scanned(pg):
@@ -494,31 +644,108 @@ def candidates(top=15):
             if r and r != pg.path and r in by_path:
                 nbr[pg.path].add(r)
                 nbr[r].add(pg.path)
+    return nbr
 
+
+def near_duplicates(threshold=0.55):
+    pages, names, aliases, by_path, inbound, broken = graph()
+    nbr = neighbours(pages, names, aliases, by_path)
+    elig, tf = similarity_space(pages)
+    elig = [pg for pg in elig if pg.type != "project"]
+    out = []
+    for i, a in enumerate(elig):
+        for b in elig[i + 1:]:
+            if linked(a, b, nbr):
+                continue
+            ns, lx = name_sim(a.name, b), Tfidf.cos(tf.vecs[a.path], tf.vecs[b.path])
+            sc = 0.5 * ns + 0.5 * lx
+            if sc >= threshold and (ns >= 0.6 or lx >= 0.5):
+                out.append((a, b, sc, ns, lx))
+    return sorted(out, key=lambda x: -x[2])
+
+
+def render_instances(pattern_pg, inst, names):
+    lines = [INST_START, "## Instances", "",
+             "_Generated by `brain.py reindex` from `instance-of:` on other pages. Do not edit by hand._", ""]
+    by_subj = defaultdict(list)
+    for pg in inst:
+        by_subj[pg.subject].append(pg)
+    if not inst:
+        lines.append("- _(no instances yet)_")
+    for subj in sorted(by_subj):
+        for pg in sorted(by_subj[subj], key=lambda p: p.name.lower()):
+            g = pg.gist()
+            lines.append(f"- **{subj}**: {wikilink(pg.path, names)}" + (f" — {g}" if g else ""))
+    lines.append(INST_END)
+    return "\n".join(lines) + "\n"
+
+
+def write_instances():
+    pages, names, aliases = load()
+    inst = instances_by_pattern(pages, names, aliases)
+    for pg in pages:
+        if pg.type != "pattern" or not writable(pg):
+            continue
+        text = read(pg.path)
+        block = render_instances(pg, inst.get(pg.path, []), names)
+        m = INST_RE.search(text)
+        if m:
+            new = text[:m.start()] + block + text[m.end():]
+        else:
+            b = find_block(text)
+            head, tail = (text[:b[0]], text[b[0]:]) if b else (text, "")
+            new = head.rstrip("\n") + "\n\n" + block + ("\n" + tail if tail else "")
+        if new != text:
+            write_file(pg.path, new)
+
+
+# ---------------------------------------------------------------- suggest (interpolation)
+GENERIC_TYPES = ("hub", "schema", "self", "index", "log", "pattern")
+GLOBAL_SUBJECTS = ("global", "_root", "_brain")
+
+
+def bridge_candidates(top=15):
+    """Unlinked cross-subject pairs, scored by three signals (shown separately):
+    structure = Adamic-Adar over shared neighbours (+1 per unlinked mention of the other's name),
+    text      = 2 x TF-IDF cosine of what the pages are about (similar, not identical, wording),
+    pattern   = 1 per shared domain-free pattern (`instance-of:`)."""
+    import math
+    pages, names, aliases, by_path, inbound, broken = graph()
+    nbr = neighbours(pages, names, aliases, by_path)
     elig = [pg for pg in pages
             if scanned(pg) and pg.type not in GENERIC_TYPES and pg.subject not in GLOBAL_SUBJECTS]
     hubs = {pg.path for pg in pages if pg.type in GENERIC_TYPES or pg.subject in GLOBAL_SUBJECTS}
-    scores, why = defaultdict(float), defaultdict(list)
+    _, tf = similarity_space(elig)
+    pats = defaultdict(set)
+    for pat, inst in instances_by_pattern(pages, names, aliases).items():
+        for pg in inst:
+            pats[pg.path].add(pat)
+    bodies = {pg.path: FENCE_RE.sub("", strip_generated(pg.body)) for pg in elig}
+    rows = []
     for i, a in enumerate(elig):
         for b in elig[i + 1:]:
-            if a.subject == b.subject or b.path in nbr[a.path]:
+            if a.subject == b.subject or linked(a, b, nbr):
                 continue
             shared = (nbr[a.path] & nbr[b.path]) - hubs
-            if len(shared) >= 2:
-                key = tuple(sorted((a.path, b.path)))
-                scores[key] += sum(1 / math.log(len(nbr[x]) + 1.5) for x in shared)
-                why[key].append("shared: " + ", ".join(sorted(by_path[x].name for x in shared)[:4]))
-    bodies = {pg.path: FENCE_RE.sub("", strip_generated(pg.body)) for pg in elig}
-    for a in elig:
-        for b in elig:
-            if a is b or a.subject == b.subject or b.path in nbr[a.path] or len(b.name) < 4:
-                continue
-            if re.search(r"(?<![\w-])" + re.escape(b.name) + r"(?![\w-])", bodies[a.path], re.I):
-                key = tuple(sorted((a.path, b.path)))
-                scores[key] += 1.0
-                why[key].append(f"'{b.name}' mentioned in {a.name} without a link")
-    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:top]
-    return [(by_path[x], by_path[y], sc, "; ".join(why[(x, y)])) for (x, y), sc in ranked]
+            st = sum(1 / math.log(len(nbr[x]) + 1.5) for x in shared) if len(shared) >= 2 else 0.0
+            why = []
+            if st:
+                why.append("shared: " + ", ".join(sorted(by_path[x].name for x in shared)[:4]))
+            for x, y in ((a, b), (b, a)):
+                if len(y.name) >= 4 and re.search(r"(?<![\w-])" + re.escape(y.name) + r"(?![\w-])", bodies[x.path], re.I):
+                    st += 1.0
+                    why.append(f"'{y.name}' mentioned in {x.name} without a link")
+            lx = Tfidf.cos(tf.vecs.get(a.path, {}), tf.vecs.get(b.path, {}))
+            lx = 2 * lx if lx >= 0.12 else 0.0
+            sp = pats[a.path] & pats[b.path]
+            pt = float(len(sp))
+            if sp:
+                why.append("same pattern: " + ", ".join(sorted(os.path.basename(x)[:-3] for x in sp)))
+            total = st + lx + pt
+            if total >= 0.5:
+                rows.append((a, b, total, st, lx, pt, "; ".join(why)))
+    rows.sort(key=lambda r: (-r[2], r[0].name.lower(), r[1].name.lower()))
+    return rows[:top]
 
 
 def render_candidates(cands, names):
@@ -527,19 +754,21 @@ def render_candidates(cands, names):
              "confirm a candidate by adding a real link or a bridge line above; ignore the rest._", ""]
     if not cands:
         lines.append("- _(no candidates right now)_")
-    for a, b, sc, why in cands:
+    for a, b, sc, st, lx, pt, why in cands:
         lines.append(f"- {wikilink(a.path, names)} ({a.subject}) ↔ {wikilink(b.path, names)} ({b.subject}) "
-                     f"— score {sc:.2f} — {why}")
+                     f"— score {sc:.2f} (structure {st:.2f} · text {lx:.2f} · pattern {pt:.0f})"
+                     + (f" — {why}" if why else ""))
     lines += ["", CAND_END]
     return "\n".join(lines)
 
 
 def cmd_suggest(write=False, top=15):
-    cands = candidates(top)
+    cands = bridge_candidates(top)
     _, names, *_ = load()
     if not write:
-        for a, b, sc, why in cands:
-            print(f"{sc:5.2f}  {a.name} ({a.subject})  <->  {b.name} ({b.subject})  | {why}")
+        for a, b, sc, st, lx, pt, why in cands:
+            print(f"{sc:5.2f} [structure {st:.2f} · text {lx:.2f} · pattern {pt:.0f}]  "
+                  f"{a.name} ({a.subject})  <->  {b.name} ({b.subject})" + (f"  | {why}" if why else ""))
         return
     path = os.path.join(BRAIN, "bridges.md")
     text = read(path)
@@ -611,8 +840,9 @@ last_reviewed: {today}
 # usage.jsonl: one line per operation. snapshots.jsonl: one line per reindex (graph growth).
 # Token figures are ESTIMATES: characters / 4. Real counts go in actual_*_tokens when an agent
 # knows them; otherwise they stay null. Never invent them.
-TYPED = ("supports", "contradicts", "part-of", "used-in", "prerequisite-for", "borrows-from", "outputs")
-OPS = ("ingest", "query", "reindex", "lint", "suggest", "capture", "new-project")
+TYPED = ("supports", "contradicts", "part-of", "used-in", "prerequisite-for", "borrows-from", "outputs",
+         "instance-of", "analogous-to")
+OPS = ("ingest", "query", "reindex", "lint", "suggest", "candidates", "capture", "new-project")
 USAGE_FIELDS = ["ts", "operation", "agent", "summary", "pages_read", "pages_written", "est_tokens_read",
                 "est_tokens_vault", "est_tokens_saved", "hops", "subjects_touched", "cross_subject",
                 "new_links", "duration_s", "actual_input_tokens", "actual_output_tokens", "notes", "example"]
@@ -851,13 +1081,16 @@ def cmd_stats():
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="brain.py", description="Maintain a Leon brain (Obsidian + agent-maintained wiki).")
-    ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject", "log-usage"])
-    ap.add_argument("name", nargs="?", help="subject name for new-subject")
+    ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject",
+                                       "log-usage", "candidates"])
+    ap.add_argument("name", nargs="?", help="subject name (new-subject) or name/phrase (candidates)")
+    ap.add_argument("--gist", default="", help="candidates: one-line description of the new idea")
+    ap.add_argument("--pattern", help="candidates: bonus for pages that are instances of this pattern")
     ap.add_argument("--root", help="folder that contains _brain/ (default: inferred from this file)")
     ap.add_argument("--vault", help="Obsidian vault root for link resolution (default: auto-detect .obsidian/)")
     ap.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
     ap.add_argument("--write", action="store_true", help="suggest: write candidates into bridges.md")
-    ap.add_argument("--top", type=int, default=15, help="suggest: number of candidates")
+    ap.add_argument("--top", type=int, help="suggest (default 15) / candidates (default 8): rows to show")
     ap.add_argument("--csv", metavar="DIR", help="stats: also export usage.csv and snapshots.csv to DIR")
     ap.add_argument("--pages-table", action="store_true", help="stats: page counts by subject/type/status instead")
     g = ap.add_argument_group("log-usage")
@@ -886,8 +1119,12 @@ def main(argv=None):
     elif a.command == "stats":
         cmd_metrics(a)
     elif a.command == "suggest":
-        cmd_suggest(write=a.write, top=a.top)
-        log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top} candidates")
+        cmd_suggest(write=a.write, top=a.top or 15)
+        log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top or 15} candidates")
+    elif a.command == "candidates":
+        if not a.name:
+            ap.error('candidates needs a NAME or phrase, e.g. candidates "sourdough starter"')
+        cmd_candidates(a.name, a.gist, a.pattern, a.top or 8)
     elif a.command == "log-usage":
         cmd_log_usage(a)
     elif a.command == "new-subject":
