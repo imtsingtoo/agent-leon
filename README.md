@@ -100,6 +100,7 @@ The full design (architecture, operations, measurement, limitations) is in [docs
 | [docs/ONBOARDING.md](docs/ONBOARDING.md) | manual setup, adopting an existing project, a 15-minute walkthrough |
 | [docs/DESIGN.md](docs/DESIGN.md) | the paper: why, architecture, interpolation, measurement, command reference |
 | [_brain/BRAIN.md](_brain/BRAIN.md) | the rules your agent follows inside your vault |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | future scope: ideas not built yet |
 
 ## Updating
 

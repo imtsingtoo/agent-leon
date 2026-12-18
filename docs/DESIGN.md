@@ -128,7 +128,7 @@ Words and links miss *the same idea in different words*, the usual case across f
 | Improves over time as aliases accumulate | The shortlist is still word/structure-based: a match outside the top N is missed |
 | Measurable through feedback precision | Ingest is slower |
 
-Turn it off with `"semantic_rerank": {"enabled": false}` in `config.json`, or say "Leon, turn re-rank off". Local embeddings remain a roadmap option for very large vaults.
+Turn it off with `"semantic_rerank": {"enabled": false}` in `config.json`, or say "Leon, turn re-rank off". Local embeddings remain a [roadmap](ROADMAP.md) option for very large vaults.
 
 ## 5. Advantages
 
