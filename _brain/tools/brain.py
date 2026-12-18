@@ -2009,7 +2009,7 @@ def cmd_candidates_shortlist(query, gist="", pattern=None):
            "Read the gists. For each page that matters, judge: same · narrower · broader · analogous · new. "
            "Record the decision: `brain.py rerank dedupe \"<new>\" \"<page>\" <verdict>`.", ""]
     out += [_card(pg, f"name {ns:.2f} · text {lx:.2f}" + (f" · pattern {pb:.0f}" if pattern else ""))
-            for sc, ns, lx, pb, pg in rows]
+            for sc, ns, lx, pb, pg in rows] or ["- nothing close: a new page"]
     text = "\n".join(out)
     print(text)
     _log_shortlist("dedupe", text, query)
@@ -2027,6 +2027,8 @@ def cmd_suggest_shortlist():
                    f"(structure {st:.2f} · text {lx:.2f} · pattern {pt:.0f}){' — ' + why if why else ''}")
         out.append("   " + _card(a, "").strip("- ·").strip())
         out.append("   " + _card(b, "").strip("- ·").strip())
+    if not rows:
+        out.append("- no candidates yet")
     text = "\n".join(out)
     print(text)
     _log_shortlist("bridge", text, f"{len(rows)} bridge candidates")
