@@ -286,5 +286,24 @@ class BrainTest(unittest.TestCase):
         self.assertNotIn("Caramelization", run(brain.cmd_lint).split("analogous-to without")[1])
 
 
+    # ---- adopting an existing vault
+    def test_survey_is_read_only_and_finds_the_mess(self):
+        import shutil
+        fixture = os.path.join(HERE, "..", "fixtures", "garden-notes")
+        root = os.path.join(self.root, "garden-notes")
+        shutil.copytree(fixture, root)
+        before = snapshot(root)
+        brain.configure(root)
+        out = run(brain.cmd_survey)
+        self.assertEqual(before, snapshot(root), "survey wrote something")
+        self.assertIn("- tomato-blight/board.md", out.split("## Freeze candidates")[1])
+        self.assertIn("## Missing link targets (5)", out)
+        self.assertIn("[[Early blight]]", out)
+        self.assertIn("Review - fungal diseases of tomato (copy).md", out.split("## Near-duplicates")[1])
+        self.assertIn("- tomato-blight/Untitled.md", out.split("## Empty files")[1])
+        self.assertIn("- private/", out.split("ignore filters")[1])
+        self.assertIn("#tomatoes (1)", out)
+
+
 if __name__ == "__main__":
     unittest.main()

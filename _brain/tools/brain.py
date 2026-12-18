@@ -8,6 +8,7 @@ Usage (run from anywhere; add --dry-run to any command to write nothing):
     python3 _brain/tools/brain.py suggest   # candidate cross-subject links (--write puts them in bridges.md)
     python3 _brain/tools/brain.py new-subject "NAME"   # scaffold a subject folder + hub
     python3 _brain/tools/brain.py candidates "NAME" [--gist ...]   # existing pages that may already cover NAME
+    python3 _brain/tools/brain.py survey --root DIR   # read-only inventory of an existing folder before adopting
     python3 _brain/tools/brain.py stats     # usage metrics + graph growth (--csv DIR to export, --pages-table for counts)
     python3 _brain/tools/brain.py log-usage --op query --pages "A;B" --summary "..."   # record one operation
     Options: --root DIR (folder containing _brain/), --vault DIR (Obsidian vault root), --dry-run
@@ -1071,6 +1072,100 @@ def cmd_metrics(a):
         print(f"\nCSV written: {os.path.join(a.csv, 'usage.csv')}, {os.path.join(a.csv, 'snapshots.csv')}")
 
 
+# ---------------------------------------------------------------- survey (read-only, for adopting an existing vault)
+INLINE_TAG_RE = re.compile(r"(?<![\w#/&])#([A-Za-z][\w/-]*)")
+MDLINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\((?!https?:)[^)\n]+\.md\)")
+
+
+TASK_RE = re.compile(r"^\s*[-*] \[[ xX]\] ", re.M)
+
+
+def is_board(pg):
+    """A task board or other plugin-managed page: an agent should freeze it, not edit it."""
+    if any(str(k).endswith("-plugin") for k in pg.fm):
+        return True
+    lines = [l for l in pg.body.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    return len(lines) >= 2 and len(TASK_RE.findall(pg.body)) / len(lines) >= 0.6
+
+
+def cmd_survey(top=10):
+    """Read-only inventory of an existing folder before adopting Leon. Writes nothing."""
+    pages, names, aliases = load()
+    files = [p for p in walk_files() if not is_skipped(p)]
+    by_dir = defaultdict(lambda: defaultdict(int))
+    for f in files:
+        top_dir = rel(f).split(os.sep)[0] if os.sep in rel(f) else "(root)"
+        ext = os.path.splitext(f)[1].lower() or "(none)"
+        by_dir[top_dir][".md" if ext == ".md" else ".pdf" if ext == ".pdf" else "other"] += 1
+    pages = [pg for pg in pages if not is_skipped(pg.path) and not rel(pg.path).startswith("_brain" + os.sep)]
+    print(f"# survey — {ROOT} — read-only, nothing written")
+    print("\n## Tree (top level: md / pdf / other)")
+    for d in sorted(by_dir):
+        c = by_dir[d]
+        print(f"- {d}: {c['.md']} / {c['.pdf']} / {c['other']}")
+    wl = sum(len(pg.links) for pg in pages)
+    ml = sum(len(MDLINK_RE.findall(pg.body)) for pg in pages)
+    with_fm = sum(1 for pg in pages if pg.fm)
+    typed = sum(1 for pg in pages if pg.type)
+    tags = defaultdict(int)
+    for pg in pages:
+        t = pg.fm.get("tags")
+        for x in (t if isinstance(t, list) else [t] if isinstance(t, str) and t else []):
+            tags[x] += 1
+        for x in INLINE_TAG_RE.findall(FENCE_RE.sub("", pg.body)):
+            tags["#" + x] += 1
+    print("\n## Conventions")
+    print(f"- pages: {len(pages)}; with frontmatter: {with_fm}; with `type:`: {typed}")
+    print(f"- links: {wl} [[wikilinks]], {ml} [markdown](links.md)")
+    print("- tags: " + (", ".join(f"{k} ({v})" for k, v in sorted(tags.items(), key=lambda kv: -kv[1])[:top]) or "none"))
+    boards = [rel(pg.path) for pg in pages if is_board(pg)]
+    empty = [rel(pg.path) for pg in pages if not read(pg.path).strip()]
+    print("\n## Freeze candidates (task boards, plugin-managed pages; confirm and add to config.json)")
+    for b in boards or ["none found"]:
+        print(f"- {b}")
+    _, _, _, by_path, inbound, broken = graph()
+    targets = defaultdict(set)
+    for src, t, _note in broken:
+        targets[t].add(src)
+    print(f"\n## Missing link targets ({len(targets)}) — seed-page candidates, most-referenced first")
+    for t, srcs in sorted(targets.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))[:top]:
+        print(f"- [[{t}]] ← {len(srcs)} page(s)")
+    orphans = sorted(rel(pg.path) for pg in pages if not inbound.get(pg.path) and pg.fm.get("type") != "hub"
+                     and not is_board(pg))
+    print(f"\n## Orphans ({len(orphans)})")
+    for o in orphans[:top]:
+        print(f"- {o}")
+    dups = {n: sorted({p for p in ps if p.endswith(".md")}) for n, ps in names.items() if not n.endswith(".md")}
+    dups = {n: ps for n, ps in dups.items() if len(ps) > 1}
+    print(f"\n## Duplicate basenames vault-wide ({len(dups)})")
+    for n, ps in sorted(dups.items())[:top]:
+        print(f"- {n}: " + ", ".join(os.path.relpath(p, VAULT) for p in ps))
+    tf = Tfidf({pg.path: tokens(summary_text(pg)) for pg in pages})
+    near = []
+    for i, a in enumerate(pages):
+        for b in pages[i + 1:]:
+            ns, lx = name_sim(a.name, b), Tfidf.cos(tf.vecs[a.path], tf.vecs[b.path])
+            if 0.5 * ns + 0.5 * lx >= 0.5 and (ns >= 0.5 or lx >= 0.5):
+                near.append((0.5 * ns + 0.5 * lx, rel(a.path), rel(b.path)))
+    print(f"\n## Near-duplicates ({len(near)})")
+    for sc, a, b in sorted(near, reverse=True)[:top]:
+        print(f"- {a} ~ {b} ({sc:.2f})")
+    print(f"\n## Empty files ({len(empty)}) — list for the owner, never delete")
+    for e in empty[:top]:
+        print(f"- {e}")
+    filters = []
+    app = os.path.join(VAULT, ".obsidian", "app.json")
+    if os.path.exists(app):
+        try:
+            with open(app, encoding="utf-8") as fh:
+                filters = json.load(fh).get("userIgnoreFilters", [])
+        except ValueError:
+            pass
+    print("\n## Obsidian ignore filters (avoid these in new page names)")
+    for f in filters or ["none"]:
+        print(f"- {f}")
+
+
 def cmd_stats():
     pages, *_ = graph()
     c = defaultdict(int)
@@ -1085,7 +1180,7 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="brain.py", description="Maintain a Leon brain (Obsidian + agent-maintained wiki).")
     ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject",
-                                       "log-usage", "candidates"])
+                                       "log-usage", "candidates", "survey"])
     ap.add_argument("name", nargs="?", help="subject name (new-subject) or name/phrase (candidates)")
     ap.add_argument("--gist", default="", help="candidates: one-line description of the new idea")
     ap.add_argument("--pattern", help="candidates: bonus for pages that are instances of this pattern")
@@ -1124,6 +1219,8 @@ def main(argv=None):
     elif a.command == "suggest":
         cmd_suggest(write=a.write, top=a.top or 15)
         log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top or 15} candidates")
+    elif a.command == "survey":
+        cmd_survey(a.top or 10)
     elif a.command == "candidates":
         if not a.name:
             ap.error('candidates needs a NAME or phrase, e.g. candidates "sourdough starter"')

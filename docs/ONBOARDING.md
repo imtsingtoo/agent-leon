@@ -1,6 +1,6 @@
 # Onboarding: from zero to your first interpolation
 
-For researchers juggling several projects, in one domain or many. About 15 minutes. All examples are fictional.
+For researchers juggling several projects, in one domain or many. About 15 minutes. Starting fresh? Follow §3 and §5. Have existing notes? Follow §3 and §4. All examples are fictional.
 
 ## 1. What you'll have
 
@@ -64,7 +64,100 @@ Before working in this vault, read `_brain/BRAIN.md` and follow its Session star
 Call the knowledge base "Leon".
 ```
 
-## 4. Walkthrough (demo vault)
+## 4. Adopting an existing project
+
+Already have a folder of notes? Don't start over: adopt it in place. Example: `garden-notes/`, a messy tomato-blight project (loose notes, a PDF, a meeting note, a task board, links to pages that don't exist, a duplicate review). It ships as `fixtures/garden-notes/`, so you can rehearse on it first.
+
+```mermaid
+flowchart LR
+  B[0 Back up] --> S[1 Survey<br/>read-only] --> D{2 Decide<br/>you approve} --> F[3 Freeze] --> R[4 Restructure<br/>move, never rename]
+  R --> A[5 Annotate<br/>frontmatter only] --> G[6 Grow<br/>seeds, ladder] --> V[7 Verify<br/>before → after] --> P[8 Personalize] --> I[9 First interpolation]
+```
+
+| Phase | You say | The agent does | Changes files? |
+|---|---|---|---|
+| 0 Back up | "Leon, back up garden-notes before anything." | `tar -czf ../garden-notes-backup.tar.gz .` (or `git init` and commit). Nothing is ever deleted after this. | backup only |
+| 1 Survey | "Leon, survey this folder. Change nothing." | `brain.py survey` + `lint --dry-run`; reports the mess (below) | no |
+| 2 Decide | "Show me the plan." | Proposes subjects, what moves where, what's frozen, what stays; waits for your yes | no |
+| 3 Freeze | "Freeze the board." | Adds it to `frozen_files` in `config.json`; records its checksum | config only |
+| 4 Restructure | "Go ahead with the moves." | `new-subject` per subject; **moves** files (names unchanged, so links survive); paper folders move whole; duplicates and empty files go to `_to_delete/` for you to review | moves |
+| 5 Annotate | (continues) | Adds frontmatter to every page (`type`, `subject`, `author: <you>`, `status`, `gist`); appends `## Connections`; never edits your text | frontmatter + appended sections |
+| 6 Grow | (continues) | For each missing link target: `candidates` first, then a seed page; climbs the ladder; seeds patterns only where 2+ pages already show them | new pages |
+| 7 Verify | "Leon, verify." | `reindex` twice (second = 0 changes), `lint`, frozen checksums, before → after table | generated blocks |
+| 8 Personalize | "Here's how I like answers…" | Fills `self/` (communication profile, corrections, learning trail) from what you say and your existing notes | `self/` |
+| 9 Interpolate | "Leon, can I compost the blighted plants?" | Walks project → concept → pattern → other subject; answers with citations; logs usage | log only |
+
+**1 Survey** (real output, abbreviated):
+
+```bash
+python3 _brain/tools/brain.py survey --root garden-notes
+```
+```
+## Tree (top level: md / pdf / other)
+- compost: 1 / 0 / 0
+- tomato-blight: 7 / 1 / 0
+## Conventions
+- pages: 8; with frontmatter: 0; with `type:`: 0
+- links: 7 [[wikilinks]], 0 [markdown](links.md)
+- tags: #tomatoes (1)
+## Freeze candidates (task boards, plugin-managed pages; confirm and add to config.json)
+- tomato-blight/board.md
+## Missing link targets (5) — seed-page candidates, most-referenced first
+- [[Ana]] · [[Copper spray]] · [[Crop rotation]] · [[Early blight]] · [[Spray schedule]]
+## Near-duplicates (1)
+- tomato-blight/Review - fungal diseases of tomato.md ~ …(copy).md (0.88)
+## Empty files (1) — list for the owner, never delete
+- tomato-blight/Untitled.md
+## Obsidian ignore filters (avoid these in new page names)
+- private/
+```
+
+**2 Decide**: the plan the agent proposes:
+
+| Now | After | Why |
+|---|---|---|
+| `tomato-blight/Blight notes.md` | `gardening/projects/` | the project itself |
+| `tomato-blight/Meeting with Ana 2026-03-02.md` | `gardening/episodes/` | dated event |
+| `compost/Compost temps.md` | `gardening/concepts/` | reusable idea |
+| `tomato-blight/Late blight.md` | `biology/concepts/` | the pathogen belongs to biology (ownership rule) |
+| `Review - fungal diseases of tomato.md` | `gardening/sources/<title>/` | source, in its own folder |
+| `papers/Leaf spot survey.pdf` | `gardening/sources/Leaf spot survey/` + note | PDF moves whole, gets a reading note |
+| `…(copy).md`, `Untitled.md` | `_to_delete/` | for you to review, not deleted |
+| `tomato-blight/board.md` | stays, frozen | your working memory |
+
+**6 Grow**: dedupe before each new page:
+
+```bash
+python3 _brain/tools/brain.py candidates "Early blight" --gist "fungal leaf spot with brown rings on lower tomato leaves" --top 3
+```
+```
+ 0.22  name 0.00  text 0.45  Blight notes (project, gardening)
+ 0.22  name 0.39  text 0.05  Late blight (concept, biology)
+ 0.21  name 0.00  text 0.41  Review - fungal diseases of tomato (source, gardening)
+```
+
+Decision: **analogous**. Early blight is a new page with `analogous-to: Late blight` (alike: same plant, spreads from debris; differs: a fungus and slow, versus a water mould and fast). Evidence in three pages supports one pattern, *break the carry-over cycle* (late blight survives on debris; rotation and a hot compost pile break it), so the agent seeds it.
+
+**7 Verify**: before → after (real run):
+
+| Check | Before | After |
+|---|---|---|
+| Broken links | 5 | 0 |
+| Orphans | 6 | 0 |
+| Pages without `type:` | 8 | 0 |
+| Near-duplicates (survey) | 1 | 0 (copy in `_to_delete/`) |
+| Board checksum | — | unchanged (`OK`) |
+| Second `reindex` | — | 0 pages changed |
+
+**9 First interpolation.** `suggest` now offers *Crop rotation (gardening) ↔ Late blight (biology), same pattern: break the carry-over cycle*. Asked from inside the project, "can I compost the blighted plants?" pulls *Compost temps* from gardening and *Late blight* from biology through the pattern. The answer: only if the pile holds above 55 °C for days; otherwise do what Ana does and bin them.
+
+```
+logged query: 5 page(s) read, ~1372 est. tokens vs ~7641 for the whole brain (82.0% less); subjects: biology, gardening
+```
+
+**Rules that make adoption safe:** back up first · survey before touching · plan, then wait for a yes · move, never rename · frontmatter and appended sections only on your pages · frozen files untouched · nothing deleted.
+
+## 5. Walkthrough (demo vault)
 
 Run from the repository root, on a copy so the demo stays clean:
 
@@ -164,7 +257,7 @@ python3 _brain/tools/brain.py log-usage --root demo --op query --pages "index;Co
 logged query: 5 page(s) read, ~1438 est. tokens vs ~6284 for the whole brain (77.1% less); subjects: cooking, gardening
 ```
 
-## 5. Daily loop
+## 6. Daily loop
 
 | When | You say | What happens |
 |---|---|---|
@@ -175,7 +268,7 @@ logged query: 5 page(s) read, ~1438 est. tokens vs ~6284 for the whole brain (77
 | After a batch / weekly | "Leon, reindex" | index, backlinks, pattern instances, bridge candidates |
 | Monthly | "Leon, lint" | broken links, orphans, near-duplicates, thin patterns, stale pages |
 
-## 6. Mental model
+## 7. Mental model
 
 | Page type | Holds |
 |---|---|
@@ -198,7 +291,7 @@ logged query: 5 page(s) read, ~1438 est. tokens vs ~6284 for the whole brain (77
 
 **Status:** seed → growing → evergreen (projects: idea → active → paused → done). **Authorship:** pages with `author: <owner>` are yours; the agent only adds frontmatter, Connections and generated blocks. **Frozen files** are never touched. **Nothing is deleted.**
 
-## 7. Measuring value
+## 8. Measuring value
 
 ```bash
 python3 _brain/tools/brain.py stats --root demo
@@ -214,7 +307,7 @@ python3 _brain/tools/brain.py stats --root demo --csv demo-out
 
 Token figures are estimates (characters ÷ 4); real counts are recorded only when the agent reports them.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Fix |
 |---|---|

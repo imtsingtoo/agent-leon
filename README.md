@@ -153,8 +153,9 @@ vault/
 | `stats [--csv DIR]` | usage and growth metrics |
 | `log-usage …` | record a query or ingest |
 | `new-subject NAME` | create a subject folder and hub |
+| `survey` | read-only inventory of an existing folder before adopting it |
 
-New here? [docs/ONBOARDING.md](docs/ONBOARDING.md) goes from setup to a first cross-subject idea in 15 minutes.
+New here? [docs/ONBOARDING.md](docs/ONBOARDING.md) goes from setup to a first cross-subject idea in 15 minutes, for a fresh vault or an existing project.
 
 All commands accept `--root`, `--vault` and `--dry-run`. Python 3.9+, stdlib only. A demo vault is in `example/`.
 
