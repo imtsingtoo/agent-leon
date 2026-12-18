@@ -30,6 +30,18 @@ Summarize for the user in five lines or fewer: number of notes, folders, likely 
 4. How do you like answers (short or detailed, tables or prose), and how do you learn best?
 5. (Adoption only) May I reorganize the inside of your folders, if I show you the plan first?
 
+Add this short yes/no after them. Show the table as written:
+
+> **Semantic re-rank** is on by default. When you add an idea, or once a week when Leon suggests links, I also read a short list of similar pages and judge whether they mean the same thing.
+>
+> | Pros | Cons |
+> |---|---|
+> | Catches the same idea in different words, common across fields | Costs tokens: about 500 per new idea, 1–2k per weekly review (estimates, logged) |
+> | Nothing to install, and nothing leaves your machine beyond the agent you already use | My judgments can vary between models and runs |
+> | You can measure it: `stats` compares link precision with and without it | Ingest is a bit slower, and a match outside the shortlist is still missed |
+>
+> Keep it on? (→ `semantic_rerank.enabled`)
+
 ## 4. Back up and install
 
 **STOP** and say what you will do: back up `VAULT`, then add a `_brain/` folder.
@@ -42,7 +54,7 @@ cd "$VAULT"
 
 If rsync is missing, copy `_brain/` and skip its `metrics/` folder.
 
-1. Write the interview answers into `_brain/config.json`: `owner`, `frozen_files`, `frozen_dirs`.
+1. Write the interview answers into `_brain/config.json`: `owner`, `frozen_files`, `frozen_dirs`, and `semantic_rerank.enabled` (true unless they said no).
 2. If anything is frozen, record its checksums: `shasum -a 256 <files> > _brain/frozen.sha`.
 3. Append these two lines to an agent instructions file **inside `VAULT`**: `VAULT/AGENTS.md`, `VAULT/CLAUDE.md` or `VAULT/GEMINI.md`, whichever exists (append, never overwrite). If none exists, create `VAULT/AGENTS.md`. Never touch a global file. If the user asks for Leon everywhere, show them the exact file and lines, and append only after their yes.
    ```markdown
@@ -78,7 +90,8 @@ Tell the user, in a few lines:
 
 1. What you did: subjects, files moved, pages added, lint before → after, where the backup is, and which file got the two pointer lines (e.g. "I added 2 lines to `VAULT/AGENTS.md`; nothing global was touched").
 2. Optional, as a suggestion only: version history is their choice (fork the repo to customise Leon; `git init` the vault locally or push it to a **private** repo). Never set it up unless they ask, and never put their notes in a public fork.
-3. Five things they can say from now on, each with an example from their own notes:
+3. Re-rank: say whether it's on, and that "Leon, turn re-rank off / on" changes it any time.
+4. Five things they can say from now on, each with an example from their own notes:
 
 | Say | Leon does |
 |---|---|

@@ -360,6 +360,38 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(brain.read(board), before)
         self.assertTrue(brain.is_protected(board))
 
+    # ---- semantic re-rank
+    def test_rerank_shortlist_format_and_cost_logged(self):
+        self.use_example()
+        out = self.quiet(brain.cmd_candidates_shortlist, "Pickling", "vegetables in salty brine")
+        self.assertIn("same · narrower · broader · analogous · new", out)
+        self.assertRegex(out, r"- \*\*Fermentation\*\* \(concept, chemistry\) — Microbes convert")
+        last = brain._read_jsonl("usage.jsonl")[-1]
+        self.assertEqual(last["operation"], "rerank")
+        self.assertGreater(last["est_tokens_read"], 0)
+        self.assertIn("1. ", self.quiet(brain.cmd_suggest_shortlist))
+
+    def test_rerank_respects_config_toggle(self):
+        self.use_example()
+        brain.CFG["semantic_rerank"] = {"enabled": False}
+        try:
+            with self.assertRaises(SystemExit):
+                self.quiet(brain.cmd_suggest_shortlist)
+        finally:
+            brain.CFG["semantic_rerank"] = {"enabled": True}
+
+    def test_rerank_tags_feedback_and_hides_dropped(self):
+        self.use_example()
+        self.quiet(brain.cmd_rerank, "bridge", ["drop", "Sourdough project", "pH"])
+        self.assertFalse(any({a.name, b.name} == {"Sourdough project", "pH"}
+                             for a, b, *_ in brain.bridge_candidates(top=50)))
+        self.quiet(brain.cmd_rerank, "bridge", ["keep", "Vinaigrette", "Emulsions"])
+        self.quiet(brain.cmd_bridge, "accept", "Vinaigrette", "Emulsions", "used-in", "")
+        self.assertTrue(brain._read_jsonl("feedback.jsonl")[-1]["reranked"])
+        fb = brain.feedback_summary()
+        self.assertEqual(fb["rerank_split"][True], (1, 1))
+        self.assertEqual(fb["agent"], {"agent_rejected": 1, "agent_kept": 1})
+
     # ---- PDF highlights
     def test_highlights_read_from_pdf_annotations(self):
         import make_demo_pdf

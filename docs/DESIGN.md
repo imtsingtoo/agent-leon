@@ -113,7 +113,22 @@ flowchart LR
 3. **Abstraction**: concepts climb to domain-free patterns (`instance-of`). Ideas that share a pattern are linked even when their wording and fields differ.
 4. **Similar, not identical**: `analogous-to` records near-matches, with what is alike and what differs.
 5. **Suggested bridges**: `brain.py suggest` scores unlinked cross-subject pairs on three signals, shown separately: structure (shared neighbours, Adamic-Adar), text (TF-IDF), and shared patterns. You confirm the real ones.
-6. **Contextual queries**: a two-hop walk from inside one project, plus its patterns' other instances, pulls in findings from the others. That is where new ideas come from.
+6. **Semantic re-rank** (on by default): the agent rereads the top candidates and judges meaning (below).
+7. **Contextual queries**: a two-hop walk from inside one project, plus its patterns' other instances, pulls in findings from the others. That is where new ideas come from.
+
+### Semantic re-rank
+
+Words and links miss *the same idea in different words*, the usual case across fields. So `brain.py` builds a shortlist (top 15 dedupe matches, top 20 bridges) with each page's gist, aliases and scores, and the agent you already use judges which are real. The agent also gives each new page 3–5 synonym aliases, so later shortlists find it. Verdicts go to `feedback.jsonl`, tagged `reranked`, so `stats` compares precision with and without it.
+
+| Pros | Cons |
+|---|---|
+| Catches the same idea in different words | Costs tokens: ~500 per new idea, ~1–2k per weekly review (estimates, logged) |
+| No install, background service or model download | Judgments vary by agent and model; not perfectly reproducible |
+| Nothing leaves the machine beyond the agent you already use | Only as good as the page gists |
+| Improves over time as aliases accumulate | The shortlist is still word/structure-based: a match outside the top N is missed |
+| Measurable through feedback precision | Ingest is slower |
+
+Turn it off with `"semantic_rerank": {"enabled": false}` in `config.json`, or say "Leon, turn re-rank off". Local embeddings remain a roadmap option for very large vaults.
 
 ## 5. Advantages
 
@@ -127,6 +142,8 @@ flowchart LR
 | No lock-in | plain markdown, any agent, git-friendly |
 
 ## 6. Measurement
+
+Verdicts on suggested bridges, ideas and re-rank shortlists go to `feedback.jsonl`, so `stats` reports bridge precision overall, per signal and with versus without re-rank.
 
 Each query and ingest appends to `_brain/metrics/usage.jsonl`: pages read, estimated tokens read (characters ÷ 4) against a read-everything baseline, subjects touched, and whether the operation crossed subjects. Each reindex appends a graph snapshot to `snapshots.jsonl`. `brain.py stats --csv DIR` exports both, for analyzing the savings ratio, the cross-subject rate and graph growth.
 
@@ -160,6 +177,8 @@ vault/
 | `board [PAGE\|text] [--all]` | read-only: your task-board cards, or the ones related to a page |
 | `bridge accept\|reject A B [--rel R] [--reason T]` | records your verdict on a connection; accept adds the link, reject stops it being suggested |
 | `idea mark PAGE promising\|tried\|dead` | records how an idea turned out |
+| `candidates … --shortlist`, `suggest --shortlist` | compact shortlist for the agent to judge by meaning (semantic re-rank) |
+| `rerank bridge keep\|drop A B`, `rerank dedupe NEW PAGE same\|narrower\|broader\|analogous\|new` | records the agent's re-rank verdicts |
 
 The manual walkthrough is in [ONBOARDING.md](ONBOARDING.md).
 

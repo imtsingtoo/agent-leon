@@ -116,14 +116,14 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
      - **Several colours, no meanings set:** the tool lists each colour with a sample. Ask the owner what each means; "nothing" is a valid answer. Save the answers in `config.json` → `highlight_colors` (`{"name", "hex", "role"}`). Only then handle a colour by its role.
      - With the owner's OK, `--write` files the highlights into the source note as a generated **Highlights** block with page links; re-running replaces only that block.
      - Note in the [[learning trail]] what the owner tends to highlight.
-3. **Dedupe before creating anything.** Run `brain.py candidates "<name>" --gist "<one line>"` and read the top 3–5 pages. Decide for each new idea:
+3. **Dedupe before creating anything.** Run `brain.py candidates "<name>" --gist "<one line>"` and read the top 3–5 pages. **If semantic re-rank is on** (`config.json` → `semantic_rerank.enabled`, the default), run it with `--shortlist` instead: read only the gists and aliases it lists, so a page with the same idea in different words isn't missed, and record your verdict with `brain.py rerank dedupe "<new>" "<page>" <verdict>`. Decide for each new idea:
    - **same**: grow that page (add the new name as an alias), don't create a new one;
    - **narrower**: new page with `part-of:` the broader one;
    - **analogous**: new page with `analogous-to:` and "alike:" / "differs:" lines;
    - **new**: nothing close exists.
 
    Record the decision and the candidates in [[log]].
-4. Write the page with frontmatter.
+4. Write the page with frontmatter. With re-rank on, give it up to `aliases_per_page` (default 5) `aliases:`: synonyms, abbreviations and the words another field would use. Aliases are how the next shortlist finds it.
 5. Update every concept, entity, method or person it touches (append a dated, cited bullet), or create a seed page. Add typed relations where they are clear.
 6. **Climb the abstraction ladder** for each new idea:
    - **instance**: the specific case (this source, this setup), which stays in the source, episode or project;
@@ -150,7 +150,7 @@ The body has a one-line **Gist**, the explanation (intuition first, then formali
 1. Replay [[log]] since the last reindex.
 2. Consolidate: merge duplicates (keep the older name and add the other as an alias), and promote seed → growing → evergreen.
 3. Run `brain.py reindex`. It regenerates [[index]], rebuilds every Backlinks block, and writes scored candidate links into the **Candidates (unreviewed)** section of [[bridges]].
-4. Review the candidates with the owner. Candidates never auto-link. **Record every verdict, because these labels measure whether interpolation works:**
+4. Review the candidates with the owner. Candidates never auto-link. **With re-rank on**, first run `brain.py suggest --shortlist`, judge each pair from its gists, and record `brain.py rerank bridge keep|drop "<A>" "<B>" --reason "…"`. Dropped pairs are hidden from the owner; show only the kept ones. **Record every verdict, because these labels measure whether interpolation works:**
    - Good connection → `brain.py bridge accept "<A>" "<B>" --rel <relation> --reason "<why>"`. This adds the typed link, writes a Confirmed line in [[bridges]], and logs the scores the pair had.
    - Not useful → `brain.py bridge reject "<A>" "<B>" --reason "<why>"`; `suggest` never proposes it again.
    - Same when the owner says it in passing ("that link is good", "no, unrelated"). For a project idea that came out of a connection: `brain.py idea mark "<project>" promising|tried|dead`.
@@ -176,6 +176,10 @@ Triggers: the owner corrects a response or states a preference ("don't do X", "I
 3. Fill `borrows-from:` with concepts, sources and tools **from any subject**, creating seed pages for anything missing. This is where interpolation happens.
 4. Add it to the subject hub, add a bridges line if it borrows across subjects, log it, and reindex.
 
+## Semantic re-rank (on by default)
+
+`brain.py` finds candidates by shared words and links, which misses the same idea in different words. With re-rank on, the agent reads a compact shortlist (gists, aliases, scores) and judges meaning. Turn it off when the owner says "Leon, turn re-rank off": set `semantic_rerank.enabled` to `false` (and back on when asked), then confirm in one line.
+
 ## Metrics
 
 The design makes claims (index-first retrieval reads less, links make subjects meet). Metrics let the owner test them with data instead of taking them on faith.
@@ -197,4 +201,4 @@ The design makes claims (index-first retrieval reads less, links make subjects m
 
 ## Tool
 
-`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]` (usage, graph growth, interpolation quality), `suggest [--write] [--top N]` (boosts pairs the owner's highlights point at; skips rejected pairs), `bridge accept|reject A B [--rel R] [--reason T]`, `idea mark PAGE promising|tried|dead`, `board [PAGE|text] [--all]` (read-only: task-board cards, or those related to a page), `highlights [PDF|folder] [--json] [--write]` (PDF highlight annotations, Skim notes and PDF++ links; every highlight counts as important; no path = interest ranking), `survey`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`; `board` only reads.
+`_brain/tools/brain.py`, python3 stdlib only. Commands: `reindex` (also writes pattern instance lists), `lint` (also flags near-duplicates, thin patterns, analogies missing alike/differs), `candidates NAME [--gist] [--pattern]`, `links`, `stats [--csv DIR] [--pages-table]` (usage, graph growth, interpolation quality), `suggest [--write] [--top N]` (boosts pairs the owner's highlights point at; skips rejected pairs), `bridge accept|reject A B [--rel R] [--reason T]`, `idea mark PAGE promising|tried|dead`, `board [PAGE|text] [--all]` (read-only: task-board cards, or those related to a page), `candidates … --shortlist` / `suggest --shortlist` + `rerank bridge|dedupe …` (semantic re-rank: the agent judges meaning; on by default, `semantic_rerank.enabled` in config.json), `highlights [PDF|folder] [--json] [--write]` (PDF highlight annotations, Skim notes and PDF++ links; every highlight counts as important; no path = interest ranking), `survey`, `new-subject NAME`, `log-usage …`. Options: `--root`, `--vault`, `--dry-run`. Links resolve the way Obsidian does: vault-wide, case-insensitive, with `[[folder/name]]` matched by path. Aliases are not followed. Generated index and backlink entries use path links automatically when a name is ambiguous. The tool never writes frozen files, templates, inbox or `_to_delete`; `board` only reads.

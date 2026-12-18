@@ -50,6 +50,7 @@ Nothing is deleted, your own writing is never rewritten, and nothing leaves your
 | "No, I meant …" | logs the correction and follows it from then on |
 | "Leon, reindex" | rebuilds links and suggests bridges you haven't made |
 | "Leon, lint" | health check: broken links, duplicates, stale pages |
+| "Leon, turn re-rank off / on" | semantic re-rank (on by default): the agent rereads close matches to catch the same idea in different words; [pros and cons](docs/DESIGN.md#semantic-re-rank) |
 
 ## How it works
 

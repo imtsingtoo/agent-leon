@@ -10,5 +10,11 @@
   ],
   "stale_days": 90,
   "frozen_label": "frozen",
-  "highlight_colors": []
+  "highlight_colors": [],
+  "semantic_rerank": {
+    "enabled": true,
+    "shortlist": 15,
+    "bridge_candidates": 20,
+    "aliases_per_page": 5
+  }
 }

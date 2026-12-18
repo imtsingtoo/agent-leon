@@ -22,6 +22,7 @@ Rules it follows (see _brain/BRAIN.md):
 """
 import html
 import json
+import math
 import os
 import plistlib
 import re
@@ -45,6 +46,8 @@ DEFAULT_CONFIG = {
     "skip_dirs": ["templates", "Templates", "_to_delete", "inbox"],
     "stale_days": 90,
     "frozen_label": "frozen",    # heading used for frozen pages in index.md
+    # The agent re-reads a small shortlist and judges meaning (catches same idea, different words).
+    "semantic_rerank": {"enabled": True, "shortlist": 15, "bridge_candidates": 20, "aliases_per_page": 5},
 }
 
 # Set by configure(); module-level so helpers stay short.
@@ -1523,7 +1526,7 @@ last_reviewed: {today}
 # knows them; otherwise they stay null. Never invent them.
 TYPED = ("supports", "contradicts", "part-of", "used-in", "prerequisite-for", "borrows-from", "outputs",
          "instance-of", "analogous-to")
-OPS = ("ingest", "query", "reindex", "lint", "suggest", "candidates", "capture", "new-project")
+OPS = ("ingest", "query", "reindex", "lint", "suggest", "candidates", "capture", "new-project", "rerank")
 USAGE_FIELDS = ["ts", "operation", "agent", "summary", "pages_read", "pages_written", "est_tokens_read",
                 "est_tokens_vault", "est_tokens_saved", "hops", "subjects_touched", "cross_subject",
                 "new_links", "duration_s", "actual_input_tokens", "actual_output_tokens", "notes", "example"]
@@ -1570,7 +1573,7 @@ def vault_tokens(pages=None):
 
 def log_usage(operation, pages_read=(), pages_written=(), summary="", agent="agent", hops=None,
               new_links=None, duration_s=None, actual_input_tokens=None, actual_output_tokens=None,
-              notes="", tool_run=False, example=False):
+              notes="", tool_run=False, example=False, est_read_tokens=None):
     """Append one usage line. Page names are resolved like links; token estimates are computed here."""
     pages, names, aliases = load()
     by_path = {pg.path: pg for pg in pages}
@@ -1588,7 +1591,7 @@ def log_usage(operation, pages_read=(), pages_written=(), summary="", agent="age
     subjects = sorted({by_path[p].subject for p in read_paths + write_paths
                        if p in by_path and by_path[p].subject not in GLOBALISH})
     if tool_run:  # a local script read the files; no LLM tokens were spent on them
-        est_read, saved = None, None
+        est_read, saved = est_read_tokens, None  # except output the agent must then read (a re-rank shortlist)
     else:
         est_read = sum(est_tokens(read(p)) for p in read_paths)
         saved = base - est_read
@@ -1719,7 +1722,7 @@ def snapshot_rows():
 # can report precision overall and per signal (which signal actually predicts a good connection).
 IDEA_STATES = ("promising", "tried", "dead")
 FEEDBACK_FIELDS = ["ts", "kind", "decision", "a", "b", "subjects", "rel", "reason", "score", "structure",
-                   "text", "pattern", "interest", "suggested", "page", "example"]
+                   "text", "pattern", "interest", "suggested", "reranked", "page", "example"]
 
 
 def add_fm_list_item(path, key, value):
@@ -1775,7 +1778,7 @@ def rejected_pairs():
     for r in _read_jsonl("feedback.jsonl"):
         if r.get("kind") == "bridge":
             last[frozenset((r.get("a", "").lower(), r.get("b", "").lower()))] = r.get("decision")
-    return {k for k, v in last.items() if v == "reject"}
+    return {k for k, v in last.items() if v in ("reject", "agent_rejected")}
 
 
 def _signals_for(a, b):
@@ -1820,6 +1823,9 @@ def cmd_bridge(decision, a_name, b_name, rel_name="related", reason=""):
     if missing:
         sys.exit("bridge: no page named " + ", ".join(f"'{m}'" for m in missing))
     sig = _signals_for(a, b)
+    key = frozenset((a.name.lower(), b.name.lower()))
+    sig["reranked"] = any(r.get("decision") == "agent_kept" and frozenset((r.get("a", "").lower(), r.get("b", "").lower())) == key
+                          for r in _read_jsonl("feedback.jsonl"))
     if decision == "accept":
         if rel_name == "analogous-to":
             print("note: analogous-to also needs 'alike:' and 'differs:' lines in the body (lint checks)")
@@ -1857,9 +1863,14 @@ def feedback_summary():
     rows = _read_jsonl("feedback.jsonl")
     last = {}
     for r in rows:
-        if r.get("kind") == "bridge":
+        if r.get("kind") == "bridge" and r.get("decision") in ("accept", "reject"):
             last[frozenset((r.get("a", "").lower(), r.get("b", "").lower()))] = r
     bridges = list(last.values())
+    split = {}
+    for flag in (True, False):
+        grp = [r for r in bridges if bool(r.get("reranked")) == flag]
+        split[flag] = (sum(1 for r in grp if r.get("decision") == "accept"), len(grp))
+    agent = Counter(r.get("decision") for r in rows if r.get("decision") in ("agent_kept", "agent_rejected"))
     acc = [r for r in bridges if r.get("decision") == "accept"]
     by_signal = {}
     for sig in ("structure", "text", "pattern", "interest"):
@@ -1878,6 +1889,8 @@ def feedback_summary():
             "precision": (len(acc) / len(bridges)) if bridges else None,
             "suggested_reviewed": sum(1 for r in bridges if r.get("suggested")),
             "by_signal": by_signal, "ideas": dict(Counter(ideas.values())), "backlog": backlog,
+            "rerank_split": split, "agent": dict(agent),
+            "dedupe": dict(Counter(r.get("decision") for r in rows if r.get("kind") == "dedupe")),
             "examples": any(r.get("example") for r in rows), "rows": rows}
 
 
@@ -1909,7 +1922,8 @@ def board_cards(pages):
 
 def cmd_board(query="", top=8, show_done=False):
     pages, names, aliases, by_path, inbound, broken = graph()
-    cards = [c for c in board_cards(pages) if show_done or not c["done"]]
+    cards = [c for c in board_cards(pages)
+             if show_done or not (c["done"] or c["column"].strip().lower() in ("archive", "archived"))]
     if not cards:
         print("No task boards found (a page whose lines are mostly `- [ ]` cards).")
         return
@@ -1925,25 +1939,121 @@ def cmd_board(query="", top=8, show_done=False):
             print()
         return
     target = _page_by_name(query, names, aliases, by_path)
+    # what the page is about: its name, gist, aliases and the names it links to (not its whole body)
     qtext = query if target is None else " ".join([target.name, target.gist(), " ".join(aliases_of(target)),
-                                                   " ".join(target.links), target.body[:4000]])
-    qt = Counter(tokens(qtext))
+                                                   " ".join(target.links)])
+    near = set()
+    if target is not None:
+        nbr = neighbours(pages, names, aliases, by_path)
+        near = nbr.get(target.path, set())
+    content = [pg for pg in pages if scanned(pg)]
+    df = Counter(t for pg in content for t in set(tokens(pg.name + " " + pg.body)))
+    idf = lambda t: math.log((1 + len(content)) / (1 + df.get(t, 0)))
+    qt = {t for t in tokens(qtext) if not t.isdigit()}
     scored = []
     for c in cards:
-        ct = set(tokens(c["text"]))
-        shared = sorted(t for t in ct if t in qt)
-        direct = target is not None and any(resolve(l, names, aliases) == target.path for l in c["links"])
-        score = (2 if direct else 0) + len(shared) / (1 + len(ct)) ** 0.5
-        if direct or len(shared) >= (1 if len(ct) <= 4 else 2):
-            scored.append((score, c, shared, direct))
+        ct = {t for t in tokens(c["text"]) if not t.isdigit()}
+        shared = sorted((t for t in ct if t in qt), key=lambda t: -idf(t))
+        hits = [resolve(l, names, aliases) for l in c["links"]]
+        direct = target is not None and target.path in hits
+        via = next((by_path[h].name for h in hits if h in near), None)
+        words = sum(idf(t) for t in shared) if target is not None else (len(shared) >= min(2, len(qt))) * 9
+        score = (3 if direct else 0) + (1.5 if via else 0) + words
+        if score >= 1.0:
+            why = "links to it" if direct else f"via [[{via}]]" if via else "shared: " + ", ".join(shared[:5])
+            scored.append((score, c, why))
     scored.sort(key=lambda x: -x[0])
     label = target.name if target else f"“{query}”"
     print(f"# cards related to {label} ({len(scored)} of {len(cards)} open card(s); boards are read-only)")
-    for sc, c, shared, direct in scored[:top]:
-        why = "links to it" if direct else "shared: " + ", ".join(shared[:5])
+    for sc, c, why in scored[:top]:
         print(f"- [{c['column']}] {c['text'][:110]}  — {why}  ({c['board']})")
     if not scored:
         print("- none; if this is new work, suggest a card to the owner (never add it yourself)")
+
+
+# ---------------------------------------------------------------- semantic re-rank (the agent judges meaning)
+# brain.py finds candidates by words and structure; the agent you already use reads a compact
+# shortlist (gists, aliases, scores) and judges which are really the same idea or a real bridge.
+# No model download, no service. Verdicts are logged so `stats` can compare precision with and without it.
+DEDUPE_VERDICTS = ("same", "narrower", "broader", "analogous", "new")
+
+
+def rerank_cfg():
+    c = dict(DEFAULT_CONFIG["semantic_rerank"])
+    c.update(CFG.get("semantic_rerank") or {})
+    return c
+
+
+def _require_rerank():
+    if not rerank_cfg().get("enabled"):
+        sys.exit("semantic re-rank is off (config.json → semantic_rerank.enabled). "
+                 "Turn it on, or use plain `candidates` / `suggest`.")
+
+
+def _card(pg, scores):
+    al = ", ".join(aliases_of(pg)[:5])
+    return (f"- **{pg.name}** ({pg.type or 'untyped'}, {pg.subject}) — {pg.gist() or '(no gist)'}"
+            + (f" · aka {al}" if al else "") + f" · {scores}")
+
+
+def _log_shortlist(kind, text, summary):
+    log_usage("rerank", agent="brain.py", tool_run=True, summary=summary, est_read_tokens=est_tokens(text),
+              notes=f"{kind} shortlist for the agent to judge")
+
+
+def cmd_candidates_shortlist(query, gist="", pattern=None):
+    _require_rerank()
+    n = rerank_cfg()["shortlist"]
+    rows = lookup_candidates(query, gist, pattern, n)
+    out = [f"# re-rank: is “{query}” already here?" + (f" — {gist}" if gist else ""),
+           "Read the gists. For each page that matters, judge: same · narrower · broader · analogous · new. "
+           "Record the decision: `brain.py rerank dedupe \"<new>\" \"<page>\" <verdict>`.", ""]
+    out += [_card(pg, f"name {ns:.2f} · text {lx:.2f}" + (f" · pattern {pb:.0f}" if pattern else ""))
+            for sc, ns, lx, pb, pg in rows]
+    text = "\n".join(out)
+    print(text)
+    _log_shortlist("dedupe", text, query)
+
+
+def cmd_suggest_shortlist():
+    _require_rerank()
+    n = rerank_cfg()["bridge_candidates"]
+    rows = bridge_candidates(n)
+    out = [f"# re-rank: {len(rows)} bridge candidate(s) — keep only connections a researcher would find useful",
+           "For each: `brain.py rerank bridge keep|drop \"<A>\" \"<B>\" --reason \"…\"`. "
+           "Dropped pairs are hidden from the owner and logged as agent_rejected.", ""]
+    for i, (a, b, sc, st, lx, pt, why) in enumerate(rows, 1):
+        out.append(f"{i}. {a.name} ({a.subject}) ↔ {b.name} ({b.subject}) — score {sc:.2f} "
+                   f"(structure {st:.2f} · text {lx:.2f} · pattern {pt:.0f}){' — ' + why if why else ''}")
+        out.append("   " + _card(a, "").strip("- ·").strip())
+        out.append("   " + _card(b, "").strip("- ·").strip())
+    text = "\n".join(out)
+    print(text)
+    _log_shortlist("bridge", text, f"{len(rows)} bridge candidates")
+
+
+def cmd_rerank(kind, args, reason=""):
+    _require_rerank()
+    pages, names, aliases, by_path, inbound, broken = graph()
+    ts = datetime.datetime.now().isoformat(timespec="seconds")
+    if kind == "bridge":
+        verdict, a_name, b_name = args
+        a, b = (_page_by_name(x, names, aliases, by_path) for x in (a_name, b_name))
+        if a is None or b is None:
+            sys.exit("rerank: no page named " + (a_name if a is None else b_name))
+        decision = "agent_kept" if verdict == "keep" else "agent_rejected"
+        _append_jsonl("feedback.jsonl", {"ts": ts, "kind": "bridge", "decision": decision, "a": a.name, "b": b.name,
+                                         "subjects": [a.subject, b.subject], "reason": reason or None,
+                                         "reranked": True, **_signals_for(a, b)})
+        print(f"{decision}: {a.name} ↔ {b.name}")
+        if decision == "agent_rejected":
+            _refresh_candidates_block()
+    else:  # dedupe
+        new, page, verdict = args
+        pg = _page_by_name(page, names, aliases, by_path)
+        _append_jsonl("feedback.jsonl", {"ts": ts, "kind": "dedupe", "decision": verdict, "a": new,
+                                         "b": pg.name if pg else page, "reason": reason or None, "reranked": True})
+        print(f"dedupe: {new} → {verdict} {pg.name if pg else page}")
 
 
 def cmd_metrics(a):
@@ -1976,6 +2086,16 @@ def cmd_metrics(a):
     print(f"- bridges reviewed: {fb['reviewed']} ({fb['suggested_reviewed']} had been suggested); "
           f"precision {pct(fb['accepted'], fb['reviewed'])}")
     print("- precision when a signal fired: " + ", ".join(f"{k} {pct(*v)}" for k, v in fb["by_signal"].items()))
+    rs = fb["rerank_split"]
+    print(f"- precision with agent re-rank {pct(*rs[True])} · without {pct(*rs[False])}; agent kept "
+          f"{fb['agent'].get('agent_kept', 0)}, dropped {fb['agent'].get('agent_rejected', 0)}"
+          + ("" if rerank_cfg().get("enabled") else " (re-rank is off)"))
+    rr = [x for x in _read_jsonl("usage.jsonl") if x.get("operation") == "rerank"]
+    if rr:
+        tot = sum(x.get("est_tokens_read") or 0 for x in rr)
+        print(f"- re-rank cost: {len(rr)} shortlist(s), ~{tot:,} est. tokens read by the agent (~{tot // len(rr):,} each)")
+    if fb["dedupe"]:
+        print("- re-rank dedupe verdicts: " + ", ".join(f"{k} {v}" for k, v in sorted(fb["dedupe"].items())))
     print(f"- review backlog: {fb['backlog']} unreviewed candidate(s) in bridges.md")
     print("- ideas: " + (", ".join(f"{k} {v}" for k, v in sorted(fb["ideas"].items())) or "none marked"))
     if any(r.get("example") for r in _read_jsonl("usage.jsonl")) or fb["examples"]:
@@ -2100,7 +2220,7 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="brain.py", description="Maintain a Leon brain (Obsidian + agent-maintained wiki).")
     ap.add_argument("command", choices=["reindex", "lint", "links", "stats", "suggest", "new-subject",
-                                       "log-usage", "candidates", "survey", "highlights", "bridge", "idea", "board"])
+                                       "log-usage", "candidates", "survey", "highlights", "bridge", "idea", "board", "rerank"])
     ap.add_argument("name", nargs="?", help="subject name (new-subject), name/phrase (candidates, board), PDF or folder (highlights); accept|reject (bridge); mark (idea)")
     ap.add_argument("more", nargs="*", help='bridge: accept|reject "A" "B"; idea: mark "PAGE" promising|tried|dead')
     ap.add_argument("--rel", default="related", help="bridge accept: relation to add (default related)")
@@ -2112,6 +2232,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
     ap.add_argument("--write", action="store_true", help="suggest: write candidates into bridges.md; highlights: file them into the source note")
     ap.add_argument("--all", action="store_true", help="board: include done cards")
+    ap.add_argument("--shortlist", action="store_true", help="candidates/suggest: compact list for the agent to re-rank by meaning")
     ap.add_argument("--top", type=int, help="suggest (default 15) / candidates (default 8): rows to show")
     ap.add_argument("--csv", metavar="DIR", help="stats: also export usage.csv and snapshots.csv to DIR")
     ap.add_argument("--pages-table", action="store_true", help="stats: page counts by subject/type/status instead")
@@ -2141,6 +2262,16 @@ def main(argv=None):
         cmd_links()
     elif a.command == "stats":
         cmd_metrics(a)
+    elif a.command == "suggest" and a.shortlist:
+        cmd_suggest_shortlist()
+    elif a.command == "rerank":
+        if a.name == "bridge" and len(a.more) == 3 and a.more[0] in ("keep", "drop"):
+            cmd_rerank("bridge", a.more, a.reason)
+        elif a.name == "dedupe" and len(a.more) == 3 and a.more[2] in DEDUPE_VERDICTS:
+            cmd_rerank("dedupe", a.more, a.reason)
+        else:
+            ap.error('usage: rerank bridge keep|drop "A" "B" [--reason T]  |  rerank dedupe "NEW" "PAGE" '
+                     + "|".join(DEDUPE_VERDICTS))
     elif a.command == "suggest":
         cmd_suggest(write=a.write, top=a.top or 15)
         log_usage("suggest", agent="brain.py", tool_run=True, summary=f"top {a.top or 15} candidates")
@@ -2163,7 +2294,10 @@ def main(argv=None):
     elif a.command == "candidates":
         if not a.name:
             ap.error('candidates needs a NAME or phrase, e.g. candidates "sourdough starter"')
-        cmd_candidates(a.name, a.gist, a.pattern, a.top or 8)
+        if a.shortlist:
+            cmd_candidates_shortlist(a.name, a.gist, a.pattern)
+        else:
+            cmd_candidates(a.name, a.gist, a.pattern, a.top or 8)
     elif a.command == "log-usage":
         cmd_log_usage(a)
     elif a.command == "new-subject":

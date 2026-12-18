@@ -59,6 +59,7 @@ Edit `_brain/config.json`:
 | `frozen_files` / `frozen_dirs` | anything the agent must never touch (e.g. `work/board.md`, `board_notes`) |
 | `highlight_colors` | empty by default: every highlight counts as important. Add `{"name", "hex", "role"}` entries only for colours that mean something to you |
 | `stale_days` | how old `last_reviewed` may get before lint flags it |
+| `semantic_rerank` | on by default: the agent judges a shortlist of close matches by meaning. Costs ~500 tokens per new idea, ~1–2k per weekly review. Set `"enabled": false` to turn it off; [pros and cons](DESIGN.md#semantic-re-rank) |
 
 Append this to an instructions file inside the vault (`AGENTS.md`, `CLAUDE.md`, …), not to a global one such as `~/.claude/CLAUDE.md`:
 
@@ -191,6 +192,25 @@ python3 _brain/tools/brain.py candidates "Pickling" --gist "vegetables preserved
  0.01  name 0.00  text 0.02  Caramelization (concept, cooking)
 ```
 
+The scores are low because the note and the page share few words. With semantic re-rank on (the default), the agent also reads a shortlist of gists and judges meaning:
+
+```bash
+python3 _brain/tools/brain.py candidates "Pickling" --gist "vegetables preserved by lactic acid bacteria in salty brine" --root demo --shortlist
+```
+```
+# re-rank: is “Pickling” already here? — vegetables preserved by lactic acid bacteria in salty brine
+- **Fermentation** (concept, chemistry) — Microbes convert sugars into acids, gas or alcohol. · name 0.00 · text 0.14
+```
+
+"Bacteria making acid" is the same mechanism as "microbes convert sugars into acids", so the agent records the verdict:
+
+```bash
+python3 _brain/tools/brain.py rerank dedupe "Pickling" "Fermentation" narrower --root demo
+```
+```
+dedupe: Pickling → narrower Fermentation
+```
+
 **② It decides and climbs the abstraction ladder:**
 
 | Level | Result |
@@ -311,17 +331,15 @@ python3 _brain/tools/brain.py highlights --root demo --top 3
 | Ghostscript (`gs`) | if installed: the highlighted words |
 | macOS PDFKit (compiled once with `swiftc`) | Mac only: correct spaces between words |
 
-**⑦ Connect it to your work, and grade Leon's connections.** The demo has a task board, `cooking/board.md`, frozen in `config.json`. Leon reads it and never edits it. After answering a question, the agent checks which cards the answer bears on:
+**⑦ Connect it to your work, and grade Leon's connections.** The demo has a task board, `cooking/board.md`, frozen in `config.json`. Leon reads it and never edits it. After answering a question, the agent checks which cards the answer bears on: cards that link to the page or its neighbours, or share its less common words:
 
 ```bash
 python3 _brain/tools/brain.py board "Maillard reaction" --root demo
 ```
 ```
-# cards related to Maillard reaction (4 of 6 open card(s); boards are read-only)
-- [Doing] Better weeknight steak  — shared: better, steak, weeknight  (cooking/board.md)
-- [To do] Sear test: dry-brined vs wet steak, compare browning  — shared: browning, dry, steak  (cooking/board.md)
-- [To do] Buy pH strips for the sourdough starter  — shared: ph, sourdough  (cooking/board.md)
-- [Ideas] Try a koji-cured steak  — shared: steak  (cooking/board.md)
+# cards related to Maillard reaction (2 of 6 open card(s); boards are read-only)
+- [Doing] Better weeknight steak  — via [[Better weeknight steak]]  (cooking/board.md)
+- [To do] Sear test: dry-brined vs wet steak, compare browning  — shared: browning  (cooking/board.md)
 ```
 
 When a finding implies new work, the agent suggests the card's wording; you add it.
@@ -337,9 +355,12 @@ python3 _brain/tools/brain.py stats --root demo
 accepted: Vinaigrette → used-in → Emulsions
 rejected: Sourdough project ↔ pH; suggest won't propose it again
 ...
-## Interpolation quality (feedback.jsonl: 4 line(s))
+## Interpolation quality (feedback.jsonl: 5 line(s))
 - bridges reviewed: 4 (4 had been suggested); precision 50% (2/4)
 - precision when a signal fired: structure 50% (2/4), text n/a, pattern n/a, interest 100% (2/2)
+- precision with agent re-rank n/a · without 50% (2/4); agent kept 0, dropped 0
+- re-rank cost: 1 shortlist(s), ~574 est. tokens read by the agent (~574 each)
+- re-rank dedupe verdicts: narrower 1
 - review backlog: 5 unreviewed candidate(s) in bridges.md
 - ideas: none marked
 ```

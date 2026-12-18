@@ -11,5 +11,11 @@
     "inbox"
   ],
   "stale_days": 90,
-  "frozen_label": "frozen"
+  "frozen_label": "frozen",
+  "semantic_rerank": {
+    "enabled": true,
+    "shortlist": 15,
+    "bridge_candidates": 20,
+    "aliases_per_page": 5
+  }
 }
